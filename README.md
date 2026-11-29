@@ -4,7 +4,7 @@ A **100% client-side Minecraft 26.3 Fabric mod** that looks at where you're aimi
 
 No server-side mod, no OP permissions, and no cheating blocks in during survival.
 
-Built by [mylo.dev](https://mylo.dev) ([@mylom01](https://x.com/mylom01) on X, `@mylodev` on TikTok / YouTube / Instagram).
+Made by [mylo.dev](https://mylo.dev).
 
 | Cottage Blueprint (Headless Render) | Stone & Timber Bridge (Headless Render) |
 |---|---|
