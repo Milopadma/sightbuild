@@ -1,0 +1,27 @@
+{
+	"schemaVersion": 1,
+	"id": "sightbuild",
+	"version": "${version}",
+	"name": "Sightbuild",
+	"description": "Generates survival-friendly Minecraft build blueprints using Claude, grounded in what you are looking at and what is in your inventory.",
+	"authors": [
+		"mylo"
+	],
+	"contact": {
+		"homepage": "https://mylo.dev",
+		"sources": "https://github.com/Milopadma/sightbuild"
+	},
+	"license": "MIT",
+	"environment": "client",
+	"entrypoints": {
+		"client": [
+			"com.sightbuild.client.SightbuildClient"
+		]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.3",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}

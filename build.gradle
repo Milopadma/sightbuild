@@ -1,0 +1,69 @@
+plugins {
+	id 'net.fabricmc.fabric-loom' version "${loom_version}"
+	id 'maven-publish'
+}
+
+repositories {
+}
+
+loom {
+	splitEnvironmentSourceSets()
+
+	mods {
+		"sightbuild" {
+			sourceSet sourceSets.main
+			sourceSet sourceSets.client
+		}
+	}
+}
+
+dependencies {
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+	testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('test', Test) {
+	useJUnitPlatform()
+}
+
+processResources {
+	def version = project.version
+	inputs.property "version", version
+
+	filesMatching("fabric.mod.json") {
+		expand "version": version
+	}
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = 25
+}
+
+java {
+	withSourcesJar()
+
+	sourceCompatibility = JavaVersion.VERSION_25
+	targetCompatibility = JavaVersion.VERSION_25
+}
+
+jar {
+	def projectName = project.name
+	inputs.property "projectName", projectName
+}
+
+// live headless eval + hillclimb harness (calls the configured claude model; never part of `gradle test`)
+// usage: gradle runEval -PevalArgs="--run-id v0.1.3 --samples 3"   |   -PevalArgs="--rescore v0.1.2-baseline --samples 3"
+tasks.register('runEval', JavaExec) {
+	group = 'verification'
+	description = 'Runs the Sightbuild voxel eval suite against the model in sightbuild.json.'
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = 'com.sightbuild.eval.EvalRunner'
+	workingDir = projectDir
+	systemProperty 'sightbuild.version', project.version.toString()
+	systemProperty 'sightbuild.evalArgs', providers.gradleProperty('evalArgs').getOrElse('')
+	systemProperty 'java.awt.headless', 'true'
+}

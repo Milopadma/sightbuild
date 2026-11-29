@@ -1,0 +1,19 @@
+# Gradle & IDE
+.gradle/
+build/
+out/
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Local eval outputs & media scratch
+eval-output/
+video-work/
+run/
+config/
+
+# Secrets
+*.env
+.env
+sightbuild.json
