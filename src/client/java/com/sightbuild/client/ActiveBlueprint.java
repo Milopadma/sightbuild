@@ -83,10 +83,18 @@ public class ActiveBlueprint {
 	) {}
 
 	public Progress computeProgress(ClientLevel level) {
+		return computeProgress(level, true);
+	}
+
+	public Progress computeSummary(ClientLevel level) {
+		return computeProgress(level, false);
+	}
+
+	private Progress computeProgress(ClientLevel level, boolean includeRemainingByBlock) {
 		int placed = 0;
 		int wrong = 0;
 		int remaining = 0;
-		Map<String, Integer> remainingByBlock = new LinkedHashMap<>();
+		Map<String, Integer> remainingByBlock = includeRemainingByBlock ? new LinkedHashMap<>() : Map.of();
 
 		for (Map.Entry<BlockPos, BlockState> entry : blocks.entrySet()) {
 			BlockState actual = level.getBlockState(entry.getKey());
@@ -98,8 +106,10 @@ public class ActiveBlueprint {
 				if (!actual.isAir() && !actual.canBeReplaced()) {
 					wrong++;
 				}
-				String baseId = BuiltInRegistries.BLOCK.getKey(expected.getBlock()).toString();
-				remainingByBlock.merge(baseId, 1, Integer::sum);
+				if (includeRemainingByBlock) {
+					String baseId = BuiltInRegistries.BLOCK.getKey(expected.getBlock()).toString();
+					remainingByBlock.merge(baseId, 1, Integer::sum);
+				}
 			}
 		}
 		return new Progress(placed, wrong, remaining, blocks.size(), remainingByBlock);
