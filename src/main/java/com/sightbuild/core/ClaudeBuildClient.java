@@ -529,9 +529,13 @@ public class ClaudeBuildClient implements BuildModelClient {
 	}
 
 	static String lastLineSnippet(StringBuilder buf, int maxLen) {
-		String s = buf.toString().replace('\n', ' ').trim();
-		if (s.length() <= maxLen) return s;
-		return "..." + s.substring(s.length() - (maxLen - 3));
+		int end = buf.length();
+		while (end > 0 && buf.charAt(end - 1) <= ' ') end--;
+		int start = 0;
+		while (start < end && buf.charAt(start) <= ' ') start++;
+		int len = end - start;
+		if (len <= maxLen) return buf.substring(start, end).replace('\n', ' ');
+		return "..." + buf.substring(end - (maxLen - 3), end).replace('\n', ' ');
 	}
 
 	static String truncate(String s, int max) {
