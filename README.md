@@ -68,6 +68,34 @@ Check me out on X [@mylom01](https://x.com/mylom01).
 
 ---
 
+## Models
+
+The same prompt ("cozy medieval cottage with a small stone turret, cottagecore style with lots of detail"), terrain and inventory, run once on each model at `high` effort through the headless eval harness:
+
+![Opus 5.5, Fable 5.2 and Gemini 4 Neon building the same cottage](docs/assets/model-comparison.png)
+
+| Model | Build | Eval score | Time |
+|---|---|---|---|
+| Opus 5.5 (`opus`) | Thistledown Turret Cottage | 87.9 / 100 | ~3 min |
+| Fable 5.2 (`fable`) | Meadowmoss Turret Cottage | 89.6 / 100 | ~7 min |
+| Gemini 4 Neon (`gemini`) | Meadowspire Turret Cottage | 93.8 / 100 | ~3.5 min |
+
+That's one build per model, so treat the scores as an example rather than a ranking. Times are wall-clock for the whole run.
+
+### Cost per build
+
+You pay your provider directly for every build. Each request sends about 7,000 input tokens, mostly the system prompt, plus roughly 1,100 more when the screenshot is on. Output is the plan itself plus the model's thinking, which is billed as output and can be 1 to 3 times the plan's length at `high` effort. These are estimates from the cottage runs above, not measured bills:
+
+| Model | Price (input / output per 1M tokens) | Plan only | Likely with thinking |
+|---|---|---|---|
+| Opus 5.5 | $4 / $20 | ~$0.14 | ~$0.15–0.45 |
+| Fable 5.2 | $8 / $40 | ~$0.30 | ~$0.30–1.00 |
+| Gemini 4 Neon | $3 / $15 | ~$0.14 | ~$0.15–0.45 |
+
+Lowering `/sightbuild effort` cuts thinking, which makes builds cheaper and faster. Smaller builds cost less too.
+
+---
+
 ## Building from Source
 
 ```bash
