@@ -1,6 +1,6 @@
 # Sightbuild
 
-A **100% client-side Minecraft 26.3 Fabric mod** that looks at where you're aiming, scans the terrain and riverbed depth around it, reads your survival inventory, and projects a custom build blueprint hologram right onto that spot using Claude.
+A **100% client-side Minecraft 26.3 Fabric mod** that looks at where you're aiming, scans the terrain and riverbed depth around it, reads your survival inventory, and projects a custom build blueprint hologram right onto that spot using Claude or Gemini.
 
 No server-side mod, no OP permissions, and no cheating blocks in during survival.
 
@@ -36,7 +36,7 @@ Check me out on X [@mylom01](https://x.com/mylom01).
 - **Minecraft:** `26.3`
 - **Mod Loader:** Fabric Loader `>=0.20.1` + Fabric API (`26.3`)
 - **Java:** `25+`
-- **API Key:** Bring your own Anthropic API key (configured via `/sightbuild apikey <key>` or `ANTHROPIC_API_KEY` env var).
+- **API Key:** Bring your own Anthropic API key (`/sightbuild apikey <key>` or `ANTHROPIC_API_KEY`), or a Gemini API key from a paid-tier Google AI Studio project for Gemini models (`/sightbuild geminikey <key>` or `GEMINI_API_KEY`).
 
 ---
 
@@ -53,14 +53,16 @@ Check me out on X [@mylom01](https://x.com/mylom01).
 
 | Command | What it does |
 |---|---|
-| `/sightbuild <prompt>` | Scans sight, terrain, and inventory, then generates a blueprint with Claude |
+| `/sightbuild <prompt>` | Scans sight, terrain, and inventory, then generates a blueprint with the current model |
 | `/sightbuild build` | **Creative mode only:** instantly places the active blueprint into the world |
 | `/sightbuild status` | Prints build progress and remaining materials vs. your inventory |
 | `/sightbuild inspect` | Dry-run that prints the captured anchor, biome, and inventory blocks |
 | `/sightbuild demo` | Offline slope-adapted shelter using your current inventory (no API key needed) |
 | `/sightbuild clear` | Clears the active ghost-block hologram |
 | `/sightbuild apikey <key>` | Saves your Anthropic API key to `config/sightbuild.json` |
-| `/sightbuild model <id>` | Switches Claude model (default `claude-opus-5-5`, e.g. `claude-sonnet-5-5`) |
+| `/sightbuild geminikey <key>` | Saves your Gemini API key to `config/sightbuild.json` |
+| `/sightbuild model <name>` | Switches model by alias (`opus`, `fable`, `sonnet`, `gemini`) or full id (default `claude-opus-5-5`) |
+| `/sightbuild effort <level>` | Sets reasoning effort for every model: `low`, `medium`, `high` (default), `xhigh` or `max` (Gemini uses `xhigh` for `max`) |
 | `/sightbuild vision <on\|off>` | Toggles sending a first-person screenshot alongside terrain/inventory data |
 | `/sightbuild maxblocks <n>` | Sets maximum block budget (16 to 4096, default 1024) |
 
@@ -81,14 +83,17 @@ The built JAR is written to `build/libs/sightbuild-<version>.jar`.
 
 ## Headless Voxel Simulator & Quality Eval Harness
 
-The core planner (`BuildContext`, `BuildPlan`, `ClaudeBuildClient`) is 100% pure Java with zero Minecraft runtime dependency, so you can benchmark and hillclimb build quality offline without launching Minecraft:
+The core planner (`BuildContext`, `BuildPlan`, `ClaudeBuildClient`, `GeminiBuildClient`) is 100% pure Java with zero Minecraft runtime dependency, so you can benchmark and hillclimb build quality offline without launching Minecraft:
 
 ```bash
-# Fast offline unit tests (26 tests, including scorer & primitive tests)
+# Fast offline unit tests (36 tests, including scorer, primitive and provider tests)
 gradle test --no-daemon
 
-# Run live multi-scenario eval against your configured Claude model
+# Run live multi-scenario eval against your configured model
 gradle runEval -PevalArgs="--run-id my-run --samples 3" --no-daemon
+
+# Compare models on the same scenarios (--model takes an alias or full id)
+gradle runEval -PevalArgs="--run-id fable-high --model fable --effort high --samples 1" --no-daemon
 
 # Re-score a saved eval run offline
 gradle runEval -PevalArgs="--rescore my-run --out my-run-rescored" --no-daemon

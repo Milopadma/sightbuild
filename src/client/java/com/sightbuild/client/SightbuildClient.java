@@ -4,7 +4,7 @@ import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.sightbuild.core.BuildContext;
 import com.sightbuild.core.BuildPlan;
-import com.sightbuild.core.ClaudeBuildClient;
+import com.sightbuild.core.BuildModels;
 import com.sightbuild.core.SightbuildConfig;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
@@ -33,7 +33,6 @@ public class SightbuildClient implements ClientModInitializer {
 
 	private static Path configPath;
 	private static SightbuildConfig config;
-	private static final ClaudeBuildClient claudeClient = new ClaudeBuildClient();
 	private static volatile ActiveBlueprint activeBlueprint;
 	private static final AtomicBoolean generating = new AtomicBoolean(false);
 	private static volatile GenerationStatus generationStatus = GenerationStatus.idle();
@@ -69,7 +68,7 @@ public class SightbuildClient implements ClientModInitializer {
 		config = SightbuildConfig.load(configPath);
 		BlueprintRenderer.register();
 		registerCommands();
-		LOGGER.info("Sightbuild initialized (model={}, vision={}).", config.model, config.includeScreenshot);
+		LOGGER.info("Sightbuild initialized (model={}, effort={}, vision={}).", config.model, config.effortLevel(), config.includeScreenshot);
 	}
 
 	private void registerCommands() {
@@ -103,13 +102,44 @@ public class SightbuildClient implements ClientModInitializer {
 								sendInfo(ctx.getSource(), "Saved Anthropic API key to config/sightbuild.json.");
 								return 1;
 							})))
-					.then(ClientCommands.literal("model")
-							.then(ClientCommands.argument("model", StringArgumentType.greedyString()).executes(ctx -> {
-								config.model = StringArgumentType.getString(ctx, "model").trim();
+					.then(ClientCommands.literal("geminikey")
+							.then(ClientCommands.argument("key", StringArgumentType.greedyString()).executes(ctx -> {
+								config.geminiApiKey = StringArgumentType.getString(ctx, "key").trim();
 								config.save(configPath);
-								sendInfo(ctx.getSource(), "Model set to " + config.model);
+								sendInfo(ctx.getSource(), "Saved Gemini API key to config/sightbuild.json. Switch to it with /sightbuild model gemini.");
 								return 1;
 							})))
+					.then(ClientCommands.literal("model")
+							.executes(ctx -> {
+								sendInfo(ctx.getSource(), "Using " + BuildModels.displayName(config.model) + " (" + config.model
+										+ "). Switch with /sightbuild model <" + String.join("|", BuildModels.ALIAS_ORDER) + "|model-id>.");
+								return 1;
+							})
+							.then(ClientCommands.argument("model", StringArgumentType.greedyString())
+									.suggests((ctx, builder) -> {
+										BuildModels.ALIAS_ORDER.forEach(builder::suggest);
+										return builder.buildFuture();
+									})
+									.executes(ctx -> {
+										setModel(ctx.getSource(), StringArgumentType.getString(ctx, "model"));
+										return 1;
+									})))
+					.then(ClientCommands.literal("effort")
+							.executes(ctx -> {
+								String current = config.effortLevel().isEmpty() ? "the model's default" : config.effortLevel();
+								sendInfo(ctx.getSource(), "Effort is " + current + ". Set it with /sightbuild effort <"
+										+ String.join("|", BuildModels.EFFORT_LEVELS) + ">.");
+								return 1;
+							})
+							.then(ClientCommands.argument("level", StringArgumentType.word())
+									.suggests((ctx, builder) -> {
+										BuildModels.EFFORT_LEVELS.forEach(builder::suggest);
+										return builder.buildFuture();
+									})
+									.executes(ctx -> {
+										setEffort(ctx.getSource(), StringArgumentType.getString(ctx, "level"));
+										return 1;
+									})))
 					.then(ClientCommands.literal("maxblocks")
 							.then(ClientCommands.argument("count", IntegerArgumentType.integer(16, 4096)).executes(ctx -> {
 								config.maxBlocks = IntegerArgumentType.getInteger(ctx, "count");
@@ -144,9 +174,10 @@ public class SightbuildClient implements ClientModInitializer {
 			sendError(source, "Already generating a blueprint. Please wait...");
 			return;
 		}
-		if (config.resolveApiKey().isEmpty()) {
+		String modelLabel = BuildModels.displayName(config.model);
+		if (config.resolveKeyForModel().isEmpty()) {
 			generating.set(false);
-			sendError(source, "No Anthropic API key set. Run /sightbuild apikey <sk-ant-...> (or try /sightbuild demo).");
+			sendError(source, "No API key set for " + modelLabel + ". Run " + keyCommand(config.model) + " (or try /sightbuild demo).");
 			return;
 		}
 
@@ -156,13 +187,13 @@ public class SightbuildClient implements ClientModInitializer {
 				"Scanning surroundings",
 				config.includeScreenshot ? "Terrain, inventory + view screenshot..." : "Terrain & inventory...",
 				0, 0);
-		sendInfo(source, "Scanning terrain, sight, and inventory for: \"" + prompt + "\"...");
+		sendInfo(source, "Scanning terrain, sight, and inventory for " + modelLabel + ": \"" + prompt + "\"...");
 
 		ContextScanner.capture(client, config.scanRadius, config.includeScreenshot)
 				.thenCompose(buildCtx -> {
 					generationStatus = new GenerationStatus(true, startedAt,
-							"Contacting Claude", config.model, 0, 0);
-					return claudeClient.generate(config, buildCtx, prompt, (stage, detail, chars, ops, name) -> {
+							"Contacting " + modelLabel, config.model, 0, 0);
+					return BuildModels.clientFor(config.model).generate(config, buildCtx, prompt, (stage, detail, chars, ops, name) -> {
 						generationStatus = new GenerationStatus(true, startedAt, stage, detail, chars, ops);
 					}).thenApply(plan -> new GenerationResult(buildCtx, plan));
 				})
@@ -175,7 +206,7 @@ public class SightbuildClient implements ClientModInitializer {
 						LOGGER.error("Sightbuild generation failed", cause);
 						return;
 					}
-					applyPlan(source, result.context(), result.plan());
+					applyPlan(source, result.context(), result.plan(), modelLabel);
 				}));
 	}
 
@@ -187,17 +218,23 @@ public class SightbuildClient implements ClientModInitializer {
 				return;
 			}
 			BuildPlan demo = BuildPlan.createDemoHut(buildCtx);
-			applyPlan(source, buildCtx, demo);
+			applyPlan(source, buildCtx, demo, "");
 		}));
 	}
 
-	private static void applyPlan(FabricClientCommandSource source, BuildContext ctx, BuildPlan plan) {
+	/**
+	 * loads a compiled plan as the active hologram and prints its material audit.
+	 *
+	 * @param designedBy the model's display name, shown in chat and the hud so recordings label themselves; blank for the demo
+	 */
+	private static void applyPlan(FabricClientCommandSource source, BuildContext ctx, BuildPlan plan, String designedBy) {
 		BuildPlan.CompiledPlan compiled = plan.compile(config.maxBlocks, Math.max(10, config.scanRadius + 3));
 		BlockPos anchor = new BlockPos(ctx.anchorX(), ctx.anchorY(), ctx.anchorZ());
-		ActiveBlueprint bp = ActiveBlueprint.fromCompiled(compiled, anchor, source.getLevel());
+		ActiveBlueprint bp = ActiveBlueprint.fromCompiled(compiled, anchor, source.getLevel(), designedBy);
 		activeBlueprint = bp;
 
-		sendInfo(source, "Loaded blueprint: " + bp.name + " (" + bp.blocks.size() + " blocks)");
+		String byline = designedBy.isBlank() ? "Loaded blueprint: " : designedBy + " designed: ";
+		sendInfo(source, byline + bp.name + " (" + bp.blocks.size() + " blocks)");
 		if (!bp.summary.isBlank()) {
 			source.sendFeedback(Component.literal("  " + bp.summary).withStyle(ChatFormatting.GRAY));
 		}
@@ -289,7 +326,40 @@ public class SightbuildClient implements ClientModInitializer {
 		}));
 	}
 
+	private static void setModel(FabricClientCommandSource source, String input) {
+		String model = BuildModels.resolve(input);
+		if (model.isEmpty()) {
+			sendError(source, "Give a model to switch to, for example /sightbuild model fable.");
+			return;
+		}
+		config.model = model;
+		config.save(configPath);
+		String note = config.resolveKeyForModel().isEmpty() ? " Add a key with " + keyCommand(model) + " before building." : "";
+		sendInfo(source, "Model set to " + BuildModels.displayName(model) + " (" + model + ")." + note);
+	}
+
+	/** the command that stores the api key the given model needs. */
+	private static String keyCommand(String model) {
+		if (BuildModels.providerOf(model) == BuildModels.Provider.GEMINI) return "/sightbuild geminikey <key>";
+		return "/sightbuild apikey <sk-ant-...>";
+	}
+
+	private static void setEffort(FabricClientCommandSource source, String input) {
+		String level = input.trim().toLowerCase();
+		if (!BuildModels.EFFORT_LEVELS.contains(level)) {
+			sendError(source, "\"" + input + "\" isn't an effort level. Use one of " + String.join(", ", BuildModels.EFFORT_LEVELS) + ".");
+			return;
+		}
+		config.effort = level;
+		config.save(configPath);
+		String geminiNote = "max".equals(level) && BuildModels.providerOf(config.model) == BuildModels.Provider.GEMINI
+				? " Gemini tops out at xhigh, so it uses that." : "";
+		sendInfo(source, "Effort set to " + level + " for every model." + geminiNote);
+	}
+
 	private static void showStatus(FabricClientCommandSource source) {
+		String effort = config.effortLevel().isEmpty() ? "model default" : config.effortLevel();
+		sendInfo(source, "Model: " + BuildModels.displayName(config.model) + " (" + config.model + "), effort " + effort + ".");
 		ActiveBlueprint bp = activeBlueprint;
 		if (bp == null) {
 			sendInfo(source, "No active blueprint. Run /sightbuild <prompt> or /sightbuild demo.");

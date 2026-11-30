@@ -27,18 +27,43 @@ public class SightbuildConfig {
 			"claude-3-sonnet-20240229",
 			"claude-3-haiku-20240307");
 
+	/** thinking counts against the output cap on both providers, so plans need far more than the visible json. */
+	public static final int DEFAULT_MAX_TOKENS = 64000;
+	/** the default before v0.2.0; configs still holding it are moved to {@link #DEFAULT_MAX_TOKENS}. */
+	static final int LEGACY_MAX_TOKENS = 16384;
+	public static final String DEFAULT_EFFORT = "high";
+
 	public String apiKey = "";
+	public String geminiApiKey = "";
 	public String model = DEFAULT_MODEL;
+	/** one of low, medium, high, xhigh, max; blank leaves it to the model's own default. */
+	public String effort = DEFAULT_EFFORT;
 	public boolean includeScreenshot = true;
 	public int scanRadius = 7;
 	public int maxBlocks = 1024;
-	public int maxTokens = 16384;
+	public int maxTokens = DEFAULT_MAX_TOKENS;
 
 	public String resolveApiKey() {
-		if (apiKey != null && !apiKey.isBlank()) {
-			return apiKey.trim();
-		}
-		String env = System.getenv("ANTHROPIC_API_KEY");
+		return firstNonBlank(apiKey, System.getenv("ANTHROPIC_API_KEY"));
+	}
+
+	public String resolveGeminiApiKey() {
+		return firstNonBlank(geminiApiKey, System.getenv("GEMINI_API_KEY"));
+	}
+
+	/** the key for whichever provider serves the configured model. */
+	public String resolveKeyForModel() {
+		return BuildModels.providerOf(model) == BuildModels.Provider.GEMINI ? resolveGeminiApiKey() : resolveApiKey();
+	}
+
+	/** the configured effort when it is a known level, otherwise blank (send nothing). */
+	public String effortLevel() {
+		String e = effort == null ? "" : effort.trim().toLowerCase();
+		return BuildModels.EFFORT_LEVELS.contains(e) ? e : "";
+	}
+
+	private static String firstNonBlank(String configured, String env) {
+		if (configured != null && !configured.isBlank()) return configured.trim();
 		return env != null ? env.trim() : "";
 	}
 
@@ -48,18 +73,8 @@ public class SightbuildConfig {
 				String json = Files.readString(path);
 				SightbuildConfig loaded = GSON.fromJson(json, SightbuildConfig.class);
 				if (loaded != null) {
-					boolean migrated = loaded.migrateModel();
-					if (loaded.scanRadius < 3 || loaded.scanRadius > 12) {
-						loaded.scanRadius = 7;
-					}
-					if (loaded.maxBlocks < 16 || loaded.maxBlocks > 4096) {
-						loaded.maxBlocks = 1024;
-					}
-					if (loaded.maxTokens < 1024 || loaded.maxTokens > 65536) {
-						loaded.maxTokens = 16384;
-					}
 					// persist the migration so the in-game status and the file agree
-					if (migrated) loaded.save(path);
+					if (loaded.normalize()) loaded.save(path);
 					return loaded;
 				}
 			} catch (Exception ignored) {
@@ -68,6 +83,25 @@ public class SightbuildConfig {
 		SightbuildConfig defaults = new SightbuildConfig();
 		defaults.save(path);
 		return defaults;
+	}
+
+	/**
+	 * clamps out-of-range values and migrates settings older releases wrote, in memory.
+	 *
+	 * @return true when a migration changed a value that should be written back to disk
+	 */
+	public boolean normalize() {
+		boolean migrated = migrateModel();
+		if (scanRadius < 3 || scanRadius > 12) scanRadius = 7;
+		if (maxBlocks < 16 || maxBlocks > 4096) maxBlocks = 1024;
+		if (maxTokens == LEGACY_MAX_TOKENS || maxTokens < 1024 || maxTokens > 128000) {
+			migrated |= maxTokens != DEFAULT_MAX_TOKENS;
+			maxTokens = DEFAULT_MAX_TOKENS;
+		}
+		// gson keeps field defaults for missing keys, so these only catch an explicit null in the file
+		if (effort == null) effort = DEFAULT_EFFORT;
+		if (geminiApiKey == null) geminiApiKey = "";
+		return migrated;
 	}
 
 	/**

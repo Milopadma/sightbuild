@@ -5,6 +5,8 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.sightbuild.core.BuildPlan;
+import com.sightbuild.core.BuildModelClient;
+import com.sightbuild.core.BuildModels;
 import com.sightbuild.core.ClaudeBuildClient;
 import com.sightbuild.core.SightbuildConfig;
 import com.sightbuild.eval.Scenarios.Scenario;
@@ -32,7 +34,7 @@ import java.util.concurrent.locks.LockSupport;
  *   <li>rescore mode (--rescore &lt;run-id&gt; --out &lt;new-id&gt;): re-scores saved voxels offline with the current scorer;
  *   --recompile re-runs saved plans through the current BuildPlan, --freeze writes voxels into the source run.</li>
  * </ul>
- * the api key is read only inside {@link ClaudeBuildClient} and is never printed or written anywhere.
+ * api keys are read only inside {@link ClaudeBuildClient} and {@link com.sightbuild.core.GeminiBuildClient} and are never printed or written anywhere.
  */
 public final class EvalRunner {
 	private static final Path DEFAULT_CONFIG = Path.of(System.getProperty("user.home"),
@@ -41,7 +43,7 @@ public final class EvalRunner {
 
 	private EvalRunner() {}
 
-	record Options(String runId, int samples, int concurrency, List<String> only, String rescore, String out, boolean recompile, boolean freeze, Path config) {}
+	record Options(String runId, int samples, int concurrency, List<String> only, String rescore, String out, boolean recompile, boolean freeze, Path config, String model, String effort) {}
 
 	/** serialisable compiled voxels so a run can be re-scored without recompiling through a changed BuildPlan. */
 	static final class VoxelFile {
@@ -70,7 +72,7 @@ public final class EvalRunner {
 
 		SightbuildConfig config;
 		if (o.rescore() == null) {
-			Result<SightbuildConfig> cfg = loadConfig(o.config());
+			Result<SightbuildConfig> cfg = loadConfig(o.config(), o.model(), o.effort());
 			if (cfg instanceof Result.Err<SightbuildConfig> e) {
 				System.err.println("[eval] " + e.error().message());
 				System.exit(2);
@@ -80,6 +82,7 @@ public final class EvalRunner {
 			snapshotSources(out);
 			JsonObject meta = new JsonObject();
 			meta.addProperty("model", config.model);
+			meta.addProperty("effort", config.effortLevel());
 			meta.addProperty("version", version);
 			EvalIo.writeString(out.resolve("meta.json"), PRETTY.toJson(meta));
 		} else {
@@ -97,7 +100,7 @@ public final class EvalRunner {
 				+ " samples=" + o.samples() + " scenarios=" + scenarios.size() + (o.rescore() != null ? " (rescore)" : ""));
 
 		ExecutorService pool = Executors.newFixedThreadPool(Math.max(1, o.concurrency()));
-		ClaudeBuildClient client = new ClaudeBuildClient();
+		BuildModelClient client = BuildModels.clientFor(config.model);
 		List<CompletableFuture<Sample>> futures = new ArrayList<>();
 		for (Scenario sc : scenarios) {
 			for (int i = 0; i < o.samples(); i++) {
@@ -118,13 +121,14 @@ public final class EvalRunner {
 
 	// ---------------------------------------------------------------- live + rescore
 
-	private static Sample runOne(ClaudeBuildClient client, SightbuildConfig config, Path out, Scenario sc, int idx, int maxRadius) {
+	private static Sample runOne(BuildModelClient client, SightbuildConfig config, Path out, Scenario sc, int idx, int maxRadius) {
 		long start = System.currentTimeMillis();
 		Result<BuildPlan> res = Result.err(Result.Kind.INFRA, "not attempted");
 		for (int attempt = 1; attempt <= 4; attempt++) {
 			// a stalled stream must become a retryable infra error instead of hanging the whole run
 			res = client.generate(config, sc.context(), sc.prompt(), null)
-					.orTimeout(420, java.util.concurrent.TimeUnit.SECONDS)
+					// longer than the clients' own request timeout, so a slow high-effort plan is not cut off and paid for twice
+					.orTimeout(ClaudeBuildClient.REQUEST_TIMEOUT_SECONDS + 60, java.util.concurrent.TimeUnit.SECONDS)
 					.handle((plan, err) -> err == null ? Result.ok(plan) : classify(err))
 					.join();
 			if (!(res instanceof Result.Err<BuildPlan> e) || e.error().kind() != Result.Kind.INFRA) break;
@@ -247,7 +251,10 @@ public final class EvalRunner {
 
 	// ---------------------------------------------------------------- config + snapshot
 
-	private static Result<SightbuildConfig> loadConfig(Path path) {
+	/**
+	 * reads sightbuild.json without rewriting it, then applies the --model / --effort overrides.
+	 */
+	private static Result<SightbuildConfig> loadConfig(Path path, String modelOverride, String effortOverride) {
 		// parse read-only: SightbuildConfig.load would overwrite the user's file with defaults on any parse problem
 		Result<String> raw = EvalIo.readString(path);
 		if (raw instanceof Result.Err<String> e) {
@@ -260,10 +267,15 @@ public final class EvalRunner {
 				.join();
 		if (parsed instanceof Result.Err<SightbuildConfig> e) return e;
 		SightbuildConfig c = ((Result.Ok<SightbuildConfig>) parsed).value();
-		if (c.resolveApiKey().isEmpty()) {
-			return Result.err(Result.Kind.CONFIG, "no api key in sightbuild.json or ANTHROPIC_API_KEY, set one with /sightbuild apikey in-game");
+		c.normalize();
+		// overrides let one config drive a side-by-side run of several models
+		if (!modelOverride.isEmpty()) c.model = BuildModels.resolve(modelOverride);
+		if (!effortOverride.isEmpty()) c.effort = effortOverride;
+		if (c.resolveKeyForModel().isEmpty()) {
+			return Result.err(Result.Kind.CONFIG, BuildModels.providerOf(c.model) == BuildModels.Provider.GEMINI
+					? "no gemini key in sightbuild.json or GEMINI_API_KEY, set one with /sightbuild geminikey in-game"
+					: "no api key in sightbuild.json or ANTHROPIC_API_KEY, set one with /sightbuild apikey in-game");
 		}
-		c.migrateModel();
 		return Result.ok(c);
 	}
 
@@ -382,7 +394,7 @@ public final class EvalRunner {
 		String runId = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
 		int samples = 3, concurrency = 3;
 		List<String> only = new ArrayList<>();
-		String rescore = null, outId = null;
+		String rescore = null, outId = null, model = "", effort = "";
 		boolean recompile = false, freeze = false;
 		Path config = DEFAULT_CONFIG;
 		for (int i = 0; i < args.size(); i++) {
@@ -398,10 +410,12 @@ public final class EvalRunner {
 				case "--recompile" -> recompile = true;
 				case "--freeze" -> freeze = true;
 				case "--config" -> { config = Path.of(next); i++; }
+				case "--model" -> { model = next; i++; }
+				case "--effort" -> { effort = next; i++; }
 				default -> System.err.println("[eval] ignoring unknown argument " + a);
 			}
 		}
-		return new Options(runId, samples, concurrency, only, rescore, outId, recompile, freeze, config);
+		return new Options(runId, samples, concurrency, only, rescore, outId, recompile, freeze, config, model, effort);
 	}
 
 	private static int parseInt(String s, int fallback) {

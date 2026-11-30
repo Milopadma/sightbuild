@@ -121,11 +121,16 @@ public final class BlueprintRenderer {
 		int pct = progress.total() == 0 ? 100 : (progress.placed() * 100) / progress.total();
 
 		String targetHint = findLookedAtHint(client, blueprint);
-		int x = 10, y = 10, w = 240;
+		int labelW = blueprint.designedBy.isBlank() ? 0 : font.width(blueprint.designedBy) + 12;
+		int x = 10, y = 10, w = Math.max(240, font.width(blueprint.name) + labelW + 16);
 		int h = targetHint != null ? 50 : 38;
 
 		gui.fill(x, y, x + w, y + h, 0xB010141C);
 		gui.text(font, blueprint.name, x + 8, y + 6, 0xFFFFFFFF);
+		if (!blueprint.designedBy.isBlank()) {
+			// right-aligned model label so comparison clips say which model designed the build
+			gui.text(font, blueprint.designedBy, x + w - 8 - font.width(blueprint.designedBy), y + 6, 0xFF9FB3C8);
+		}
 		String stats = progress.placed() + " / " + progress.total() + " blocks (" + pct + "%)";
 		if (progress.wrong() > 0) {
 			stats += "  [" + progress.wrong() + " wrong]";
