@@ -21,6 +21,9 @@ public final class Craftables {
 			int count = entry.getValue();
 			if (id.startsWith("minecraft:") && id.endsWith("_log")) {
 				String wood = id.substring("minecraft:".length(), id.length() - "_log".length());
+				if (wood.startsWith("stripped_")) {
+					wood = wood.substring("stripped_".length());
+				}
 				int planks = count * 4;
 				craftable.merge("minecraft:" + wood + "_planks", planks, Integer::sum);
 				craftable.merge("minecraft:" + wood + "_slab", planks * 2, Integer::sum);
@@ -49,9 +52,12 @@ public final class Craftables {
 			if (id.startsWith("minecraft:") && id.endsWith("_planks")) {
 				planks += entry.getValue();
 				if (plankWood == null) plankWood = id.substring("minecraft:".length(), id.length() - "_planks".length());
-			} else if (id.startsWith("minecraft:") && id.endsWith("_log") && !id.contains("stripped")) {
+			} else if (id.startsWith("minecraft:") && id.endsWith("_log")) {
 				planks += entry.getValue() * 4;
-				if (plankWood == null) plankWood = id.substring("minecraft:".length(), id.length() - "_log".length());
+				if (plankWood == null) {
+					String wood = id.substring("minecraft:".length(), id.length() - "_log".length());
+					plankWood = wood.startsWith("stripped_") ? wood.substring("stripped_".length()) : wood;
+				}
 			} else if (id.equals("minecraft:cobblestone")) {
 				cobble += entry.getValue();
 			}

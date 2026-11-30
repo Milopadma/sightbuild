@@ -13,6 +13,7 @@ import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockPos;
@@ -23,8 +24,10 @@ import net.minecraft.world.level.block.state.BlockState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.lang.ref.WeakReference;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class SightbuildClient implements ClientModInitializer {
@@ -182,6 +185,7 @@ public class SightbuildClient implements ClientModInitializer {
 		}
 
 		Minecraft client = source.getClient();
+		WeakReference<ClientLevel> originLevel = new WeakReference<>(client.level);
 		long startedAt = System.currentTimeMillis();
 		generationStatus = new GenerationStatus(true, startedAt,
 				"Scanning surroundings",
@@ -201,9 +205,17 @@ public class SightbuildClient implements ClientModInitializer {
 					generating.set(false);
 					generationStatus = GenerationStatus.idle();
 					if (error != null) {
-						Throwable cause = error.getCause() != null ? error.getCause() : error;
-						sendError(source, "Generation failed: " + cause.getMessage());
+						Throwable cause = error;
+						while (cause.getCause() != null && cause instanceof CompletionException) {
+							cause = cause.getCause();
+						}
 						LOGGER.error("Sightbuild generation failed", cause);
+						if (client.level != null && client.player != null) {
+							sendError(source, "Generation failed: " + cause.getMessage());
+						}
+						return;
+					}
+					if (client.level == null || client.player == null || client.level != originLevel.get()) {
 						return;
 					}
 					applyPlan(source, result.context(), result.plan(), modelLabel);
@@ -212,7 +224,11 @@ public class SightbuildClient implements ClientModInitializer {
 
 	private static void loadDemoBlueprint(FabricClientCommandSource source) {
 		Minecraft client = source.getClient();
+		WeakReference<ClientLevel> originLevel = new WeakReference<>(client.level);
 		ContextScanner.capture(client, config.scanRadius, false).whenComplete((buildCtx, error) -> client.execute(() -> {
+			if (client.level == null || client.player == null || client.level != originLevel.get()) {
+				return;
+			}
 			if (error != null) {
 				sendError(source, "Failed to scan context: " + error.getMessage());
 				return;
@@ -271,6 +287,7 @@ public class SightbuildClient implements ClientModInitializer {
 		Minecraft client = source.getClient();
 		IntegratedServer server = client.getSingleplayerServer();
 		if (server != null) {
+			WeakReference<ClientLevel> originLevel = new WeakReference<>(client.level);
 			var dimension = source.getLevel().dimension();
 			Map<BlockPos, BlockState> snapshot = Map.copyOf(bp.blocks);
 			String name = bp.name;
@@ -287,7 +304,11 @@ public class SightbuildClient implements ClientModInitializer {
 					}
 				}
 				int finalPlaced = placed;
-				client.execute(() -> sendInfo(source, "Instantly built " + finalPlaced + " blocks for \"" + name + "\"!"));
+				client.execute(() -> {
+					if (client.level != null && client.player != null && client.level == originLevel.get()) {
+						sendInfo(source, "Instantly built " + finalPlaced + " blocks for \"" + name + "\"!");
+					}
+				});
 			});
 			return;
 		}
@@ -309,7 +330,11 @@ public class SightbuildClient implements ClientModInitializer {
 
 	private static void inspectContext(FabricClientCommandSource source) {
 		Minecraft client = source.getClient();
+		WeakReference<ClientLevel> originLevel = new WeakReference<>(client.level);
 		ContextScanner.capture(client, config.scanRadius, false).whenComplete((ctx, error) -> client.execute(() -> {
+			if (client.level == null || client.player == null || client.level != originLevel.get()) {
+				return;
+			}
 			if (error != null) {
 				sendError(source, "Inspect failed: " + error.getMessage());
 				return;
