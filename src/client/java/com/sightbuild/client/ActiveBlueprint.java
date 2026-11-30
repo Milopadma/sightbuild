@@ -17,6 +17,8 @@ import java.util.Map;
 public class ActiveBlueprint {
 	public final String name;
 	public final String summary;
+	/** the model that designed this plan, blank for the offline demo. */
+	public final String designedBy;
 	public final BlockPos anchor;
 	public final Map<BlockPos, BlockState> blocks;
 	public final Map<String, Integer> requiredBaseBlocks;
@@ -24,18 +26,20 @@ public class ActiveBlueprint {
 	private ActiveBlueprint(
 			String name,
 			String summary,
+			String designedBy,
 			BlockPos anchor,
 			Map<BlockPos, BlockState> blocks,
 			Map<String, Integer> requiredBaseBlocks
 	) {
 		this.name = name;
 		this.summary = summary;
+		this.designedBy = designedBy;
 		this.anchor = anchor;
 		this.blocks = blocks;
 		this.requiredBaseBlocks = requiredBaseBlocks;
 	}
 
-	public static ActiveBlueprint fromCompiled(BuildPlan.CompiledPlan compiled, BlockPos anchor, ClientLevel level) {
+	public static ActiveBlueprint fromCompiled(BuildPlan.CompiledPlan compiled, BlockPos anchor, ClientLevel level, String designedBy) {
 		Map<BlockPos, BlockState> resolved = new LinkedHashMap<>();
 		Map<String, Integer> required = new LinkedHashMap<>();
 		var blockLookup = level.holderLookup(Registries.BLOCK);
@@ -49,7 +53,7 @@ public class ActiveBlueprint {
 			String baseId = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
 			required.merge(baseId, 1, Integer::sum);
 		}
-		return new ActiveBlueprint(compiled.name(), compiled.summary(), anchor, resolved, required);
+		return new ActiveBlueprint(compiled.name(), compiled.summary(), designedBy, anchor, resolved, required);
 	}
 
 	private static BlockState parseBlockState(

@@ -17,16 +17,14 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-public class ClaudeBuildClient {
+public class ClaudeBuildClient implements BuildModelClient {
 	private static final URI MESSAGES_URI = URI.create("https://api.anthropic.com/v1/messages");
 	private static final String ANTHROPIC_VERSION = "2023-06-01";
 	private static final Gson GSON = new Gson();
-	private static final Pattern NAME_PATTERN = Pattern.compile("\"name\"\\s*:\\s*\"([^\"]{1,48})\"");
-	private static final Pattern OP_TYPE_PATTERN = Pattern.compile("\"type\"\\s*:\\s*\"(?:box|walls|hollow_box|pillars|gable_roof|lean_to_roof|line|set|cylinder)\"");
-
-	public interface ProgressListener {
-		void onProgress(String stage, String detail, int charsReceived, int opsDetected, String detectedName);
-	}
+	/** shared by both providers: long enough for a high-effort plan, short enough that a dead stream gives up. */
+	public static final int REQUEST_TIMEOUT_SECONDS = 900;
+	static final Pattern NAME_PATTERN = Pattern.compile("\"name\"\\s*:\\s*\"([^\"]{1,48})\"");
+	static final Pattern OP_TYPE_PATTERN = Pattern.compile("\"type\"\\s*:\\s*\"(?:box|walls|hollow_box|pillars|gable_roof|lean_to_roof|line|set|cylinder)\"");
 
 	private static final String SYSTEM_PROMPT = """
 			You are Sightbuild, a master Minecraft survival architect in the cottagecore / medieval survival style of builders like KoalaBuilds and Munkei: asymmetrical, textured, richly detailed builds that still work as real survival homes.
@@ -218,6 +216,7 @@ public class ClaudeBuildClient {
 				.build();
 	}
 
+	@Override
 	public CompletableFuture<BuildPlan> generate(
 			SightbuildConfig config,
 			BuildContext context,
@@ -231,13 +230,14 @@ public class ClaudeBuildClient {
 		}
 
 		ProgressListener cb = listener != null ? listener : (s, d, c, o, n) -> {};
-		cb.onProgress("Sending to Claude", config.model, 0, 0, null);
+		cb.onProgress("Sending to " + BuildModels.displayName(config.model), config.model, 0, 0, null);
 
 		// streaming gives live progress; when a stream stalls or is cut off, fall back to one plain request
 		boolean preferStream = !"false".equalsIgnoreCase(System.getProperty("sightbuild.stream", "true"));
 		if (!preferStream) return send(config, context, userPrompt, apiKey, false, cb);
 		return send(config, context, userPrompt, apiKey, true, cb)
-				.orTimeout(300, TimeUnit.SECONDS)
+				// fable and opus at high effort can think for several minutes before the first plan token
+				.orTimeout(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
 				.exceptionallyCompose(err -> {
 					if (!isStreamFailure(err)) return CompletableFuture.failedFuture(err);
 					cb.onProgress("Retrying without streaming", "The live stream stalled, waiting for the full plan...", 0, 0, null);
@@ -258,8 +258,8 @@ public class ClaudeBuildClient {
 			String apiKey, boolean stream, ProgressListener cb) {
 		JsonObject payload = buildRequestPayload(config, context, userPrompt, stream);
 		HttpRequest request = HttpRequest.newBuilder(MESSAGES_URI)
-				// detailed v0.1.4 plans take 2+ minutes; a 120s limit cut them off mid-stream
-				.timeout(Duration.ofSeconds(300))
+				// detailed plans take minutes at high effort; a short limit cuts them off mid-stream
+				.timeout(Duration.ofSeconds(REQUEST_TIMEOUT_SECONDS))
 				.header("content-type", "application/json")
 				.header("accept", stream ? "text/event-stream" : "application/json")
 				.header("x-api-key", apiKey)
@@ -268,32 +268,47 @@ public class ClaudeBuildClient {
 				.build();
 
 		// parseSseStream also reads a plain (non-streamed) json response
+		String label = BuildModels.displayName(config.model);
 		return http.sendAsync(request, HttpResponse.BodyHandlers.ofLines())
-				.thenApply(response -> {
+				.thenCompose(response -> {
 					try (Stream<String> lines = response.body()) {
 						if (response.statusCode() < 200 || response.statusCode() >= 300) {
 							String errBody = lines.limit(20).reduce("", (a, b) -> a + b);
-							throw new RuntimeException("Claude API HTTP " + response.statusCode() + ": " + truncate(errBody, 280));
+							return fail(label + " API HTTP " + response.statusCode() + ": " + truncate(errBody, 280));
 						}
-						StreamResult result = parseSseStream(lines, cb);
-						if (result.errorMessage != null) {
-							throw new RuntimeException("Claude stream error: " + result.errorMessage);
-						}
+						StreamResult result = parseSseStream(lines, label, cb);
+						String problem = describeFailure(result, label, config.maxTokens);
+						if (problem != null) return fail(problem);
 						String text = result.text.trim();
-						if (text.isEmpty()) {
-							throw new IllegalStateException("Claude returned no JSON text (stop_reason="
-									+ result.stopReason + ", thinkingChars=" + result.thinkingChars
-									+ ", events=" + result.eventCount + ")");
-						}
-						if ("max_tokens".equals(result.stopReason) && !text.endsWith("}")) {
-							throw new IllegalStateException("Claude hit max_tokens (" + config.maxTokens
-									+ ") before finishing the JSON build. Try a smaller build or raise maxTokens.");
-						}
 						cb.onProgress("Compiling blueprint", result.detectedName != null ? result.detectedName : "Parsing JSON...",
 								text.length(), result.opsDetected, result.detectedName);
-						return BuildPlan.fromJson(text);
+						return CompletableFuture.completedFuture(BuildPlan.fromJson(text));
 					}
 				});
+	}
+
+	/**
+	 * the chat-safe reason a finished stream produced no usable plan, or null when the text can be parsed.
+	 */
+	static String describeFailure(StreamResult result, String label, int maxTokens) {
+		if (result.errorMessage != null) return label + " stream error: " + result.errorMessage;
+		// no server-side fallback on purpose: a silent switch to another model would mislabel comparison clips
+		if ("refusal".equals(result.stopReason)) {
+			return label + " declined this request. Try describing the build differently.";
+		}
+		String text = result.text.trim();
+		if (text.isEmpty()) {
+			return label + " returned no JSON text (stop_reason=" + result.stopReason
+					+ ", thinkingChars=" + result.thinkingChars + ", events=" + result.eventCount + ")";
+		}
+		if ("max_tokens".equals(result.stopReason) && !text.endsWith("}")) {
+			return label + " hit max_tokens (" + maxTokens + ") before finishing the JSON build. Try a smaller build or raise maxTokens.";
+		}
+		return null;
+	}
+
+	static <T> CompletableFuture<T> fail(String message) {
+		return CompletableFuture.failedFuture(new IllegalStateException(message));
 	}
 
 	public record StreamResult(
@@ -307,6 +322,10 @@ public class ClaudeBuildClient {
 	) {}
 
 	static StreamResult parseSseStream(Stream<String> lines, ProgressListener cb) {
+		return parseSseStream(lines, "Claude", cb);
+	}
+
+	static StreamResult parseSseStream(Stream<String> lines, String label, ProgressListener cb) {
 		StringBuilder textBuf = new StringBuilder();
 		StringBuilder thinkingBuf = new StringBuilder();
 		String currentBlockType = "";
@@ -344,13 +363,13 @@ public class ClaudeBuildClient {
 			String type = getStr(evt, "type");
 
 			switch (type) {
-				case "message_start" -> cb.onProgress("Connected to Claude", "Waiting for first tokens...", 0, 0, null);
+				case "message_start" -> cb.onProgress("Connected to " + label, "Waiting for first tokens...", 0, 0, null);
 				case "content_block_start" -> {
 					JsonObject cbObj = evt.has("content_block") && evt.get("content_block").isJsonObject()
 							? evt.getAsJsonObject("content_block") : null;
 					currentBlockType = cbObj != null ? getStr(cbObj, "type") : "";
 					if ("thinking".equals(currentBlockType)) {
-						cb.onProgress("Claude is thinking", "Planning layout & materials...", thinkingBuf.length(), opsDetected, detectedName);
+						cb.onProgress(label + " is thinking", "Planning layout & materials...", thinkingBuf.length(), opsDetected, detectedName);
 					} else if ("text".equals(currentBlockType)) {
 						cb.onProgress("Designing blueprint", "Streaming build plan...", textBuf.length(), opsDetected, detectedName);
 					}
@@ -364,7 +383,7 @@ public class ClaudeBuildClient {
 						String chunk = getStr(delta, "thinking");
 						thinkingBuf.append(chunk);
 						String snippet = lastLineSnippet(thinkingBuf, 38);
-						cb.onProgress("Claude is thinking", snippet, thinkingBuf.length(), opsDetected, detectedName);
+						cb.onProgress(label + " is thinking", snippet, thinkingBuf.length(), opsDetected, detectedName);
 					} else if ("text_delta".equals(deltaType)) {
 						String chunk = getStr(delta, "text");
 						textBuf.append(chunk);
@@ -408,6 +427,13 @@ public class ClaudeBuildClient {
 		root.addProperty("max_tokens", config.maxTokens);
 		root.addProperty("stream", stream);
 		root.addProperty("system", SYSTEM_PROMPT);
+		// opus 5.5 defaults to medium effort, so the configured level is sent explicitly for a fair comparison
+		String effort = config.effortLevel();
+		if (!effort.isEmpty() && BuildModels.claudeSupportsEffort(config.model)) {
+			JsonObject outputConfig = new JsonObject();
+			outputConfig.addProperty("effort", effort);
+			root.add("output_config", outputConfig);
+		}
 
 		JsonArray content = new JsonArray();
 		if (config.includeScreenshot && context.screenshotBase64Png() != null && !context.screenshotBase64Png().isBlank()) {
@@ -452,30 +478,30 @@ public class ClaudeBuildClient {
 		return sb.toString();
 	}
 
-	private static String getStr(JsonObject obj, String key) {
+	static String getStr(JsonObject obj, String key) {
 		if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return "";
 		return obj.get(key).getAsString();
 	}
 
-	private static String extractFirstName(String text) {
+	static String extractFirstName(String text) {
 		Matcher m = NAME_PATTERN.matcher(text);
 		return m.find() ? m.group(1) : null;
 	}
 
-	private static int countMatches(Pattern p, String text) {
+	static int countMatches(Pattern p, String text) {
 		Matcher m = p.matcher(text);
 		int count = 0;
 		while (m.find()) count++;
 		return count;
 	}
 
-	private static String lastLineSnippet(StringBuilder buf, int maxLen) {
+	static String lastLineSnippet(StringBuilder buf, int maxLen) {
 		String s = buf.toString().replace('\n', ' ').trim();
 		if (s.length() <= maxLen) return s;
 		return "..." + s.substring(s.length() - (maxLen - 3));
 	}
 
-	private static String truncate(String s, int max) {
+	static String truncate(String s, int max) {
 		if (s == null) return "";
 		return s.length() <= max ? s : s.substring(0, max) + "...";
 	}
