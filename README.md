@@ -60,7 +60,7 @@ Check me out on X [@mylom01](https://x.com/mylom01).
 | `/sightbuild demo` | Offline slope-adapted shelter using your current inventory (no API key needed) |
 | `/sightbuild clear` | Clears the active ghost-block hologram |
 | `/sightbuild apikey <key>` | Saves your Anthropic API key to `config/sightbuild.json` |
-| `/sightbuild model <id>` | Switches Claude model (e.g. `claude-opus-5-5`, `claude-sonnet-4-20250514`) |
+| `/sightbuild model <id>` | Switches Claude model (default `claude-opus-5-5`, e.g. `claude-sonnet-5-5`) |
 | `/sightbuild vision <on\|off>` | Toggles sending a first-person screenshot alongside terrain/inventory data |
 | `/sightbuild maxblocks <n>` | Sets maximum block budget (16 to 4096, default 1024) |
 
