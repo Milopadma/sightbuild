@@ -343,10 +343,8 @@ public class ClaudeBuildClient implements BuildModelClient {
 			// Handle non-SSE JSON fallback in case a proxy returns a plain JSON response
 			if (eventCount == 0 && line.trim().startsWith("{")) {
 				StringBuilder full = new StringBuilder(line);
-				while (iterator.hasNext()) full.append(iterator.next());
-				String plainText = extractTextFromResponse(full.toString());
-				return new StreamResult(plainText, 0, countMatches(OP_TYPE_PATTERN, plainText),
-						extractFirstName(plainText), "end_turn", null, 1);
+				while (iterator.hasNext()) full.append('\n').append(iterator.next());
+				return parsePlainResponse(full.toString());
 			}
 
 			if (!line.startsWith("data:")) continue;
@@ -462,6 +460,41 @@ public class ClaudeBuildClient implements BuildModelClient {
 		return root;
 	}
 
+	static StreamResult parsePlainResponse(String body) {
+		JsonObject json = JsonParser.parseString(body).getAsJsonObject();
+		if (json.has("error") && json.get("error").isJsonObject()) {
+			String msg = getStr(json.getAsJsonObject("error"), "message");
+			return new StreamResult("", 0, 0, null, "error", msg.isEmpty() ? body : msg, 1);
+		}
+		String stopReason = getStr(json, "stop_reason");
+		if (stopReason.isEmpty()) {
+			stopReason = "end_turn";
+		}
+		JsonArray content = json.has("content") && json.get("content").isJsonArray()
+				? json.getAsJsonArray("content") : null;
+		if (content == null || content.isEmpty()) {
+			if (!"end_turn".equals(stopReason)) {
+				return new StreamResult("", 0, 0, null, stopReason, null, 1);
+			}
+			throw new IllegalStateException("Claude response had no content blocks");
+		}
+		StringBuilder sb = new StringBuilder();
+		int thinkingChars = 0;
+		for (JsonElement el : content) {
+			if (!el.isJsonObject()) continue;
+			JsonObject block = el.getAsJsonObject();
+			String blockType = getStr(block, "type");
+			if ("text".equals(blockType)) {
+				sb.append(getStr(block, "text"));
+			} else if ("thinking".equals(blockType)) {
+				thinkingChars += getStr(block, "thinking").length();
+			}
+		}
+		String plainText = sb.toString();
+		return new StreamResult(plainText, thinkingChars, countMatches(OP_TYPE_PATTERN, plainText),
+				extractFirstName(plainText), stopReason, null, 1);
+	}
+
 	static String extractTextFromResponse(String body) {
 		JsonObject json = JsonParser.parseString(body).getAsJsonObject();
 		JsonArray content = json.getAsJsonArray("content");
@@ -479,7 +512,7 @@ public class ClaudeBuildClient implements BuildModelClient {
 	}
 
 	static String getStr(JsonObject obj, String key) {
-		if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return "";
+		if (obj == null || !obj.has(key) || !obj.get(key).isJsonPrimitive()) return "";
 		return obj.get(key).getAsString();
 	}
 
