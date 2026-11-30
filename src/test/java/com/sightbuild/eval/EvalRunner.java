@@ -263,7 +263,7 @@ public final class EvalRunner {
 		if (c.resolveApiKey().isEmpty()) {
 			return Result.err(Result.Kind.CONFIG, "no api key in sightbuild.json or ANTHROPIC_API_KEY, set one with /sightbuild apikey in-game");
 		}
-		if (c.model == null || c.model.isBlank()) c.model = "claude-sonnet-4-20250514";
+		c.migrateModel();
 		return Result.ok(c);
 	}
 
