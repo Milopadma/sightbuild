@@ -121,30 +121,41 @@ public final class BlueprintRenderer {
 		int pct = progress.total() == 0 ? 100 : (progress.placed() * 100) / progress.total();
 
 		String targetHint = findLookedAtHint(client, blueprint);
-		int labelW = blueprint.designedBy.isBlank() ? 0 : font.width(blueprint.designedBy) + 12;
-		int x = 10, y = 10, w = Math.max(240, font.width(blueprint.name) + labelW + 16);
-		int h = targetHint != null ? 50 : 38;
-
-		gui.fill(x, y, x + w, y + h, 0xB010141C);
-		gui.text(font, blueprint.name, x + 8, y + 6, 0xFFFFFFFF);
-		if (!blueprint.designedBy.isBlank()) {
-			// right-aligned model label so comparison clips say which model designed the build
-			gui.text(font, blueprint.designedBy, x + w - 8 - font.width(blueprint.designedBy), y + 6, 0xFF9FB3C8);
-		}
 		String stats = progress.placed() + " / " + progress.total() + " blocks (" + pct + "%)";
 		if (progress.wrong() > 0) {
 			stats += "  [" + progress.wrong() + " wrong]";
 		}
-		gui.text(font, stats, x + 8, y + 18, 0xFF66E0FF);
+		int contentWidth = Math.max(font.width(blueprint.name), font.width(stats));
+		contentWidth = Math.max(contentWidth, font.width(blueprint.designedBy));
+		contentWidth = Math.max(contentWidth, font.width(blueprint.usageText));
+		if (targetHint != null) contentWidth = Math.max(contentWidth, font.width(targetHint));
+		int x = 10, y = 10;
+		int w = Math.min(gui.guiWidth() - 20, Math.max(240, contentWidth + 16));
+		int textWidth = w - 16;
+		int extra = (blueprint.designedBy.isBlank() ? 0 : 12) + (blueprint.usageText.isBlank() ? 0 : 12);
+		int h = 38 + extra + (targetHint == null ? 0 : 12);
+
+		gui.fill(x, y, x + w, y + h, 0xB010141C);
+		gui.text(font, font.plainSubstrByWidth(blueprint.name, textWidth), x + 8, y + 6, 0xFFFFFFFF);
+		int lineY = y + 18;
+		if (!blueprint.designedBy.isBlank()) {
+			gui.text(font, font.plainSubstrByWidth(blueprint.designedBy, textWidth), x + 8, lineY, 0xFF9FB3C8);
+			lineY += 12;
+		}
+		if (!blueprint.usageText.isBlank()) {
+			gui.text(font, font.plainSubstrByWidth(blueprint.usageText, textWidth), x + 8, lineY, 0xFFE6EDF3);
+			lineY += 12;
+		}
+		gui.text(font, font.plainSubstrByWidth(stats, textWidth), x + 8, lineY, 0xFF66E0FF);
 
 		// Progress bar
-		int barX = x + 8, barY = y + 29, barW = w - 16, barH = 3;
+		int barX = x + 8, barY = y + 29 + extra, barW = textWidth, barH = 3;
 		gui.fill(barX, barY, barX + barW, barY + barH, 0x60FFFFFF);
 		int fillW = (barW * pct) / 100;
 		gui.fill(barX, barY, barX + fillW, barY + barH, 0xFF33D6FF);
 
 		if (targetHint != null) {
-			gui.text(font, targetHint, x + 8, y + 36, 0xFFFFD166);
+			gui.text(font, font.plainSubstrByWidth(targetHint, textWidth), x + 8, y + 36 + extra, 0xFFFFD166);
 		}
 	}
 

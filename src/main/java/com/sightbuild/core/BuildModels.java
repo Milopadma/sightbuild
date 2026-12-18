@@ -8,7 +8,10 @@ import java.util.Map;
  */
 public final class BuildModels {
 	/** the api a model id is served from. */
-	public enum Provider { ANTHROPIC, GEMINI }
+	public enum Provider { ANTHROPIC, GEMINI, CLAUDE_CODE, CHATGPT }
+
+	public static final String CLAUDE_CODE_ID = "claude-code";
+	public static final String CHATGPT_ID = "chatgpt";
 
 	/** short names accepted by {@code /sightbuild model}, so a comparison can switch models in one word. */
 	static final Map<String, String> ALIASES = Map.of(
@@ -20,20 +23,24 @@ public final class BuildModels {
 			"neon", "gemini-4-neon");
 
 	/** the aliases in the order the in-game help lists them. */
-	public static final List<String> ALIAS_ORDER = List.of("opus", "fable", "sonnet", "gemini");
+	public static final List<String> ALIAS_ORDER = List.of("opus", "fable", "sonnet", "gemini", CLAUDE_CODE_ID, CHATGPT_ID);
 
 	private static final Map<String, String> DISPLAY_NAMES = Map.of(
 			"claude-opus-5-5", "Opus 5.5",
 			"claude-fable-5-2", "Fable 5.2",
 			"claude-sonnet-5-5", "Sonnet 5.5",
 			"claude-haiku-5-5", "Haiku 5.5",
-			"gemini-4-neon", "Gemini 4 Neon");
+			"gemini-4-neon", "Gemini 4 Neon",
+			CLAUDE_CODE_ID, "Claude Code",
+			CHATGPT_ID, "ChatGPT");
 
 	/** effort levels in increasing order; gemini has no {@code max}, so it maps to {@code xhigh}. */
 	public static final List<String> EFFORT_LEVELS = List.of("low", "medium", "high", "xhigh", "max");
 
 	private static final ClaudeBuildClient CLAUDE = new ClaudeBuildClient();
 	private static final GeminiBuildClient GEMINI = new GeminiBuildClient();
+	private static final ClaudeCodeBuildClient LOCAL_CLAUDE = new ClaudeCodeBuildClient();
+	private static final ChatGptBuildClient CHATGPT = new ChatGptBuildClient();
 
 	private BuildModels() {}
 
@@ -45,6 +52,8 @@ public final class BuildModels {
 	}
 
 	public static Provider providerOf(String model) {
+		if (CLAUDE_CODE_ID.equals(model)) return Provider.CLAUDE_CODE;
+		if (CHATGPT_ID.equals(model)) return Provider.CHATGPT;
 		return model != null && model.startsWith("gemini-") ? Provider.GEMINI : Provider.ANTHROPIC;
 	}
 
@@ -56,7 +65,12 @@ public final class BuildModels {
 	}
 
 	public static BuildModelClient clientFor(String model) {
-		return providerOf(model) == Provider.GEMINI ? GEMINI : CLAUDE;
+		return switch (providerOf(model)) {
+			case GEMINI -> GEMINI;
+			case CLAUDE_CODE -> LOCAL_CLAUDE;
+			case CHATGPT -> CHATGPT;
+			case ANTHROPIC -> CLAUDE;
+		};
 	}
 
 	/**

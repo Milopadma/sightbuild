@@ -1,6 +1,7 @@
 package com.sightbuild.client;
 
 import com.sightbuild.core.BuildPlan;
+import com.sightbuild.core.GenerationUsage;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockPos;
@@ -19,6 +20,8 @@ public class ActiveBlueprint {
 	public final String summary;
 	/** the model that designed this plan, blank for the offline demo. */
 	public final String designedBy;
+	public final GenerationUsage usage;
+	public final String usageText;
 	public final BlockPos anchor;
 	public final Map<BlockPos, BlockState> blocks;
 	public final Map<String, Integer> requiredBaseBlocks;
@@ -27,6 +30,7 @@ public class ActiveBlueprint {
 			String name,
 			String summary,
 			String designedBy,
+			GenerationUsage usage,
 			BlockPos anchor,
 			Map<BlockPos, BlockState> blocks,
 			Map<String, Integer> requiredBaseBlocks
@@ -34,12 +38,15 @@ public class ActiveBlueprint {
 		this.name = name;
 		this.summary = summary;
 		this.designedBy = designedBy;
+		this.usage = usage;
+		this.usageText = usage == null ? "" : usage.describe();
 		this.anchor = anchor;
 		this.blocks = blocks;
 		this.requiredBaseBlocks = requiredBaseBlocks;
 	}
 
-	public static ActiveBlueprint fromCompiled(BuildPlan.CompiledPlan compiled, BlockPos anchor, ClientLevel level, String designedBy) {
+	public static ActiveBlueprint fromCompiled(BuildPlan.CompiledPlan compiled, BlockPos anchor, ClientLevel level,
+			String designedBy, GenerationUsage usage) {
 		Map<BlockPos, BlockState> resolved = new LinkedHashMap<>();
 		Map<String, Integer> required = new LinkedHashMap<>();
 		var blockLookup = level.holderLookup(Registries.BLOCK);
@@ -53,7 +60,7 @@ public class ActiveBlueprint {
 			String baseId = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
 			required.merge(baseId, 1, Integer::sum);
 		}
-		return new ActiveBlueprint(compiled.name(), compiled.summary(), designedBy, anchor, resolved, required);
+		return new ActiveBlueprint(compiled.name(), compiled.summary(), designedBy, usage, anchor, resolved, required);
 	}
 
 	private static BlockState parseBlockState(

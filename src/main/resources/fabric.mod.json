@@ -3,7 +3,7 @@
 	"id": "sightbuild",
 	"version": "${version}",
 	"name": "Sightbuild",
-	"description": "Generates survival-friendly Minecraft build blueprints using Claude, grounded in what you are looking at and what is in your inventory.",
+	"description": "Generates terrain- and inventory-aware AI build blueprints and places supported building blocks in Survival.",
 	"authors": [
 		"mylo"
 	],
@@ -18,6 +18,7 @@
 			"com.sightbuild.client.SightbuildClient"
 		]
 	},
+	"mixins": ["sightbuild.client.mixins.json"],
 	"depends": {
 		"fabricloader": ">=0.20.1",
 		"minecraft": "~26.3",

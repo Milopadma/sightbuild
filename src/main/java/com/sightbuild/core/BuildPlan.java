@@ -12,6 +12,12 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class BuildPlan {
+	// Usage is supplied by the provider, so blueprint JSON cannot set it.
+	transient GenerationUsage usage;
+
+	public GenerationUsage usage() {
+		return usage;
+	}
 	private static final Gson GSON = new Gson();
 	/** a mix entry with an optional trailing weight, e.g. "minecraft:stone_bricks[foo=bar]:5". */
 	private static final Pattern WEIGHTED = Pattern.compile("^(.*?):(\\d{1,4})$");

@@ -35,6 +35,9 @@ public class SightbuildConfig {
 
 	public String apiKey = "";
 	public String geminiApiKey = "";
+	public String codexExecutable = "";
+	public String chatGptModel = "gpt-6.3-astra";
+	public String claudeCodeModel = "sonnet";
 	public String model = DEFAULT_MODEL;
 	/** one of low, medium, high, xhigh, max; blank leaves it to the model's own default. */
 	public String effort = DEFAULT_EFFORT;
@@ -54,6 +57,29 @@ public class SightbuildConfig {
 	/** the key for whichever provider serves the configured model. */
 	public String resolveKeyForModel() {
 		return BuildModels.providerOf(model) == BuildModels.Provider.GEMINI ? resolveGeminiApiKey() : resolveApiKey();
+	}
+
+	public boolean needsApiKey() {
+		return switch (BuildModels.providerOf(model)) {
+			case CLAUDE_CODE, CHATGPT -> false;
+			case ANTHROPIC, GEMINI -> true;
+		};
+	}
+
+	public String selectedModel() {
+		return switch (BuildModels.providerOf(model)) {
+			case CHATGPT -> modelOrDefault(chatGptModel, "gpt-6.3-astra");
+			case CLAUDE_CODE -> modelOrDefault(claudeCodeModel, "sonnet");
+			case ANTHROPIC, GEMINI -> model;
+		};
+	}
+
+	private static String modelOrDefault(String value, String fallback) {
+		return isModelId(value) ? value : fallback;
+	}
+
+	public static boolean isModelId(String value) {
+		return value != null && value.matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}");
 	}
 
 	/** the configured effort when it is a known level, otherwise blank (send nothing). */
