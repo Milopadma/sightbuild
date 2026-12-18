@@ -16,22 +16,24 @@ public final class Craftables {
 	 */
 	public static Map<String, Integer> deriveSuggestions(Map<String, Integer> inventory) {
 		Map<String, Integer> craftable = new LinkedHashMap<>();
+		Map<String, Integer> planksByWood = new LinkedHashMap<>();
+		int cobble = 0;
 		for (Map.Entry<String, Integer> entry : inventory.entrySet()) {
 			String id = entry.getKey();
 			int count = entry.getValue();
 			if (id.startsWith("minecraft:") && id.endsWith("_log")) {
 				String wood = id.substring("minecraft:".length(), id.length() - "_log".length());
+				if (wood.startsWith("stripped_")) {
+					wood = wood.substring("stripped_".length());
+				}
 				int planks = count * 4;
+				planksByWood.merge(wood, planks, Integer::sum);
 				craftable.merge("minecraft:" + wood + "_planks", planks, Integer::sum);
-				craftable.merge("minecraft:" + wood + "_slab", planks * 2, Integer::sum);
-				craftable.merge("minecraft:" + wood + "_stairs", (planks / 6) * 4, Integer::sum);
-				craftable.merge("minecraft:" + wood + "_fence", (planks / 5) * 3, Integer::sum);
 			} else if (id.startsWith("minecraft:") && id.endsWith("_planks")) {
 				String wood = id.substring("minecraft:".length(), id.length() - "_planks".length());
-				craftable.merge("minecraft:" + wood + "_slab", count * 2, Integer::sum);
-				craftable.merge("minecraft:" + wood + "_stairs", (count / 6) * 4, Integer::sum);
-				craftable.merge("minecraft:" + wood + "_fence", (count / 5) * 3, Integer::sum);
+				planksByWood.merge(wood, count, Integer::sum);
 			} else if (id.equals("minecraft:cobblestone")) {
+				cobble += count;
 				craftable.merge("minecraft:cobblestone_slab", count * 2, Integer::sum);
 				craftable.merge("minecraft:cobblestone_stairs", count, Integer::sum);
 				craftable.merge("minecraft:cobblestone_wall", count, Integer::sum);
@@ -41,29 +43,23 @@ public final class Craftables {
 				craftable.merge("minecraft:stone_brick_slab", count * 2, Integer::sum);
 			}
 		}
-		// starter essentials and fittings, counted as items (a door item fills two blocks)
-		int planks = 0, cobble = 0;
-		String plankWood = null;
-		for (Map.Entry<String, Integer> entry : inventory.entrySet()) {
-			String id = entry.getKey();
-			if (id.startsWith("minecraft:") && id.endsWith("_planks")) {
-				planks += entry.getValue();
-				if (plankWood == null) plankWood = id.substring("minecraft:".length(), id.length() - "_planks".length());
-			} else if (id.startsWith("minecraft:") && id.endsWith("_log") && !id.contains("stripped")) {
-				planks += entry.getValue() * 4;
-				if (plankWood == null) plankWood = id.substring("minecraft:".length(), id.length() - "_log".length());
-			} else if (id.equals("minecraft:cobblestone")) {
-				cobble += entry.getValue();
-			}
+		// Species-specific recipes must use the matching planks, including planks produced from logs.
+		int totalPlanks = 0;
+		for (Map.Entry<String, Integer> entry : planksByWood.entrySet()) {
+			String woodId = "minecraft:" + entry.getKey();
+			int planks = entry.getValue();
+			totalPlanks += planks;
+			craftable.put(woodId + "_slab", (planks / 3) * 6);
+			craftable.put(woodId + "_stairs", (planks / 6) * 4);
+			craftable.put(woodId + "_fence", (planks / 5) * 3);
+			craftable.put(woodId + "_door", (planks / 6) * 3);
+			craftable.put(woodId + "_trapdoor", (planks / 6) * 2);
 		}
-		if (planks > 0) {
-			craftable.merge("minecraft:crafting_table", planks / 4, Integer::sum);
-			craftable.merge("minecraft:chest", planks / 8, Integer::sum);
-			craftable.merge("minecraft:ladder", (planks * 2 / 7) * 3, Integer::sum);
-			if (plankWood != null) {
-				craftable.merge("minecraft:" + plankWood + "_door", (planks / 6) * 3, Integer::sum);
-				craftable.merge("minecraft:" + plankWood + "_trapdoor", (planks / 6) * 2, Integer::sum);
-			}
+		// These recipes can consume different wood species.
+		if (totalPlanks > 0) {
+			craftable.put("minecraft:crafting_table", totalPlanks / 4);
+			craftable.put("minecraft:chest", totalPlanks / 8);
+			craftable.put("minecraft:ladder", (totalPlanks * 2 / 7) * 3);
 		}
 		if (cobble > 0) {
 			craftable.merge("minecraft:furnace", cobble / 8, Integer::sum);

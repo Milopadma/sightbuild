@@ -30,6 +30,15 @@ tasks.named('test', Test) {
 	useJUnitPlatform()
 }
 
+fabricApi {
+	configureTests {
+		createSourceSet = true
+		modId = "sightbuild_gametest"
+		enableGameTests = false
+		enableClientGameTests = true
+	}
+}
+
 processResources {
 	def version = project.version
 	inputs.property "version", version

@@ -26,12 +26,14 @@ import net.minecraft.world.level.GameType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.lang.ref.WeakReference;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 public class SightbuildClient implements ClientModInitializer {
 	public static final String MOD_ID = "sightbuild";
@@ -39,11 +41,25 @@ public class SightbuildClient implements ClientModInitializer {
 
 	private static Path configPath;
 	private static SightbuildConfig config;
-	private static volatile ActiveBlueprint activeBlueprint;
-	private static ClientLevel blueprintLevel;
+	private static volatile BoundBlueprint activeBlueprint;
 	private static final SurvivalBuilder survivalBuilder = new SurvivalBuilder();
-	private static final AtomicBoolean generating = new AtomicBoolean(false);
-	private static volatile GenerationStatus generationStatus = GenerationStatus.idle();
+	private static volatile GenerationRequest generation;
+
+	private record BoundBlueprint(ClientLevel level, ActiveBlueprint plan) {}
+
+	private static final class GenerationRequest {
+		final WeakReference<ClientLevel> level;
+		volatile GenerationStatus status;
+
+		GenerationRequest(ClientLevel level, GenerationStatus status) {
+			this.level = new WeakReference<>(level);
+			this.status = status;
+		}
+
+		boolean belongsTo(Minecraft client) {
+			return client.level != null && client.player != null && client.level == level.get();
+		}
+	}
 
 	public record GenerationStatus(
 			boolean active,
@@ -59,15 +75,19 @@ public class SightbuildClient implements ClientModInitializer {
 	}
 
 	public static ActiveBlueprint getActiveBlueprint() {
-		return activeBlueprint;
+		BoundBlueprint bound = activeBlueprint;
+		return bound != null && bound.level() == Minecraft.getInstance().level ? bound.plan() : null;
 	}
 
 	public static boolean isGenerating() {
-		return generating.get();
+		GenerationRequest request = generation;
+		return request != null && request.belongsTo(Minecraft.getInstance());
 	}
 
 	public static GenerationStatus getGenerationStatus() {
-		return generationStatus;
+		GenerationRequest request = generation;
+		return request != null && request.belongsTo(Minecraft.getInstance())
+				? request.status : GenerationStatus.idle();
 	}
 
 	@Override
@@ -77,11 +97,13 @@ public class SightbuildClient implements ClientModInitializer {
 		BlueprintRenderer.register();
 		registerCommands();
 		ClientTickEvents.END_CLIENT_TICK.register(client -> {
-			if (blueprintLevel != null && client.level != blueprintLevel) {
+			BoundBlueprint bound = activeBlueprint;
+			if (bound != null && client.level != bound.level()) {
 				activeBlueprint = null;
-				blueprintLevel = null;
 				survivalBuilder.stop();
 			}
+			GenerationRequest request = generation;
+			if (request != null && !request.belongsTo(client)) generation = null;
 			survivalBuilder.tick(client);
 		});
 		LOGGER.info("Sightbuild initialized (model={}, effort={}, vision={}).", config.model, config.effortLevel(), config.includeScreenshot);
@@ -93,7 +115,6 @@ public class SightbuildClient implements ClientModInitializer {
 					.then(ClientCommands.literal("clear").executes(ctx -> {
 						survivalBuilder.stop();
 						activeBlueprint = null;
-						blueprintLevel = null;
 						sendInfo(ctx.getSource(), "Cleared active Sightbuild blueprint.");
 						return 1;
 					}))
@@ -208,24 +229,21 @@ public class SightbuildClient implements ClientModInitializer {
 	}
 
 	private static void generateFromSight(FabricClientCommandSource source, String prompt) {
-		if (!generating.compareAndSet(false, true)) {
+		if (isGenerating()) {
 			sendError(source, "Already generating a blueprint. Please wait...");
 			return;
 		}
 		String modelLabel = selectedModelLabel();
 		String provider = config.needsApiKey() ? "" : BuildModels.displayName(config.model) + " / ";
 		if (config.needsApiKey() && config.resolveKeyForModel().isEmpty()) {
-			generating.set(false);
 			sendError(source, "No API key set for " + modelLabel + ". Run " + keyCommand(config.model) + " (or try /sightbuild demo).");
 			return;
 		}
 
 		Minecraft client = source.getClient();
-		var buildLevel = client.level;
 		boolean strictSurvival = client.gameMode != null && client.gameMode.getPlayerMode() == GameType.SURVIVAL;
 		Map<String, Integer> owned = strictSurvival ? SurvivalMaterials.inventory(client.player.getInventory()) : Map.of();
 		if (strictSurvival && owned.isEmpty()) {
-			generating.set(false);
 			sendError(source, "Bring supported building blocks such as planks, cobblestone or bricks first.");
 			return;
 		}
@@ -245,41 +263,51 @@ public class SightbuildClient implements ClientModInitializer {
 				""" : prompt;
 		boolean captureScreenshot = config.needsApiKey() && config.includeScreenshot;
 		long startedAt = System.currentTimeMillis();
-		generationStatus = new GenerationStatus(true, startedAt,
+		GenerationRequest request = new GenerationRequest(client.level, new GenerationStatus(true, startedAt,
 				"Scanning surroundings",
 				captureScreenshot ? "Terrain, inventory + view screenshot..." : "Terrain & inventory...",
-				0, 0);
+				0, 0));
+		generation = request;
 		sendInfo(source, "Scanning terrain, sight, and inventory for " + modelLabel + ": \"" + prompt + "\"...");
 
 		ContextScanner.capture(client, config.scanRadius, captureScreenshot)
 				.thenCompose(captured -> {
+					if (generation != request || !request.belongsTo(client)) {
+						return CompletableFuture.<GenerationResult>failedFuture(new IllegalStateException("World changed."));
+					}
 					BuildContext buildCtx = strictSurvival ? captured.withOwnedBuildingBlocks(owned) : captured;
-					generationStatus = new GenerationStatus(true, startedAt,
+					request.status = new GenerationStatus(true, startedAt,
 							"Contacting " + modelLabel, config.model, 0, 0);
 					return BuildModels.clientFor(config.model).generate(config, buildCtx, modelPrompt, (stage, detail, chars, ops, name) -> {
-						generationStatus = new GenerationStatus(true, startedAt, stage, detail, chars, ops);
+						request.status = new GenerationStatus(true, startedAt, stage, detail, chars, ops);
 					}).thenApply(plan -> new GenerationResult(buildCtx, plan));
 				})
 				.whenComplete((result, error) -> client.execute(() -> {
-					generating.set(false);
-					generationStatus = GenerationStatus.idle();
+					if (generation != request) return;
+					generation = null;
+					if (!request.belongsTo(client)) return;
 					if (error != null) {
-						Throwable cause = error.getCause() != null ? error.getCause() : error;
-						sendError(source, "Generation failed: " + cause.getMessage());
+						Throwable cause = error;
+						while (cause.getCause() != null && cause instanceof CompletionException) {
+							cause = cause.getCause();
+						}
 						LOGGER.error("Sightbuild generation failed", cause);
+						sendError(source, "Generation failed: " + cause.getMessage());
 						return;
 					}
-					if (client.level == buildLevel) {
-						var usage = result.plan().usage();
-						String label = usage == null ? modelLabel : provider + usage.model();
-						applyPlan(source, result.context(), result.plan(), label, strictSurvival);
-					}
+					var usage = result.plan().usage();
+					String label = usage == null ? modelLabel : provider + usage.model();
+					applyPlan(source, result.context(), result.plan(), label, strictSurvival);
 				}));
 	}
 
 	private static void loadDemoBlueprint(FabricClientCommandSource source) {
 		Minecraft client = source.getClient();
+		WeakReference<ClientLevel> originLevel = new WeakReference<>(client.level);
 		ContextScanner.capture(client, config.scanRadius, false).whenComplete((buildCtx, error) -> client.execute(() -> {
+			if (client.level == null || client.player == null || client.level != originLevel.get()) {
+				return;
+			}
 			if (error != null) {
 				sendError(source, "Failed to scan context: " + error.getMessage());
 				return;
@@ -314,8 +342,7 @@ public class SightbuildClient implements ClientModInitializer {
 			}
 		}
 		survivalBuilder.stop();
-		activeBlueprint = bp;
-		blueprintLevel = source.getLevel();
+		activeBlueprint = new BoundBlueprint(source.getLevel(), bp);
 
 		String byline = designedBy.isBlank() ? "Loaded blueprint: " : designedBy + " designed: ";
 		sendInfo(source, byline + bp.name + " (" + bp.blocks.size() + " blocks)");
@@ -346,14 +373,15 @@ public class SightbuildClient implements ClientModInitializer {
 
 	private static void buildActive(FabricClientCommandSource source) {
 		Minecraft client = source.getClient();
-		if (activeBlueprint == null || blueprintLevel != client.level) {
+		ActiveBlueprint bp = getActiveBlueprint();
+		if (bp == null) {
 			sendError(source, "No active blueprint. Generate one first.");
 			return;
 		}
 		if (source.getPlayer().isCreative()) {
 			instantBuildCreative(source);
 		} else {
-			sendInfo(source, survivalBuilder.start(client, activeBlueprint));
+			sendInfo(source, survivalBuilder.start(client, bp));
 		}
 	}
 
@@ -362,7 +390,7 @@ public class SightbuildClient implements ClientModInitializer {
 	}
 
 	private static void instantBuildCreative(FabricClientCommandSource source) {
-		ActiveBlueprint bp = activeBlueprint;
+		ActiveBlueprint bp = getActiveBlueprint();
 		if (bp == null) {
 			sendError(source, "No active blueprint. Run /sightbuild <prompt> or /sightbuild demo first.");
 			return;
@@ -375,6 +403,7 @@ public class SightbuildClient implements ClientModInitializer {
 		Minecraft client = source.getClient();
 		IntegratedServer server = client.getSingleplayerServer();
 		if (server != null) {
+			WeakReference<ClientLevel> originLevel = new WeakReference<>(client.level);
 			var dimension = source.getLevel().dimension();
 			Map<BlockPos, BlockState> snapshot = Map.copyOf(bp.blocks);
 			String name = bp.name;
@@ -391,7 +420,11 @@ public class SightbuildClient implements ClientModInitializer {
 					}
 				}
 				int finalPlaced = placed;
-				client.execute(() -> sendInfo(source, "Instantly built " + finalPlaced + " blocks for \"" + name + "\"!"));
+				client.execute(() -> {
+					if (client.level != null && client.player != null && client.level == originLevel.get()) {
+						sendInfo(source, "Instantly built " + finalPlaced + " blocks for \"" + name + "\"!");
+					}
+				});
 			});
 			return;
 		}
@@ -413,7 +446,11 @@ public class SightbuildClient implements ClientModInitializer {
 
 	private static void inspectContext(FabricClientCommandSource source) {
 		Minecraft client = source.getClient();
+		WeakReference<ClientLevel> originLevel = new WeakReference<>(client.level);
 		ContextScanner.capture(client, config.scanRadius, false).whenComplete((ctx, error) -> client.execute(() -> {
+			if (client.level == null || client.player == null || client.level != originLevel.get()) {
+				return;
+			}
 			if (error != null) {
 				sendError(source, "Inspect failed: " + error.getMessage());
 				return;
@@ -436,7 +473,7 @@ public class SightbuildClient implements ClientModInitializer {
 			setRoute(source, input);
 			return;
 		}
-		if (generating.get()) {
+		if (isGenerating()) {
 			sendError(source, "Wait for the current blueprint before switching models.");
 			return;
 		}
@@ -471,7 +508,7 @@ public class SightbuildClient implements ClientModInitializer {
 	}
 
 	private static void setRoute(FabricClientCommandSource source, String input) {
-		if (generating.get()) {
+		if (isGenerating()) {
 			sendError(source, "Wait for the current blueprint before switching providers or models.");
 			return;
 		}
@@ -518,7 +555,7 @@ public class SightbuildClient implements ClientModInitializer {
 	private static void showStatus(FabricClientCommandSource source) {
 		String effort = config.effortLevel().isEmpty() ? "model default" : config.effortLevel();
 		sendInfo(source, "Selected model: " + selectedModelLabel() + ", effort " + effort + ".");
-		ActiveBlueprint bp = activeBlueprint;
+		ActiveBlueprint bp = getActiveBlueprint();
 		if (bp == null) {
 			sendInfo(source, "No active blueprint. Run /sightbuild <prompt> or /sightbuild demo.");
 			return;

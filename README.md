@@ -148,6 +148,8 @@ gradle test build --no-daemon
 
 The built JAR is written to `build/libs/sightbuild-<version>.jar`.
 
+Run `gradle runClientGameTest` to check that a blueprint from one world cannot be used in another.
+
 ---
 
 ## Headless Voxel Simulator & Quality Eval Harness
