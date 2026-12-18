@@ -1,6 +1,6 @@
 # Sightbuild
 
-A **100% client-side Minecraft 26.3 Fabric mod** that looks at where you're aiming, scans the terrain and riverbed depth around it, reads your survival inventory, and projects a custom build blueprint hologram right onto that spot using Claude or Gemini.
+A **100% client-side Minecraft 26.3 Fabric mod** that looks at where you're aiming, scans the terrain and riverbed depth around it, reads your survival inventory, and projects a custom build blueprint hologram right onto that spot using Claude, Gemini, or ChatGPT.
 
 No server-side mod, no OP permissions, and no cheating blocks in during survival.
 
@@ -18,10 +18,10 @@ Check me out on X [@mylom01](https://x.com/mylom01).
 2. **Client-side context capture:**
    - Raycasts up to 48 blocks from your crosshair to pick the build anchor.
    - Scans a 15x15 2D terrain & water map, relative heightmap, riverbed depth, biome, and nearby player-built blocks.
-   - Captures a downscaled first-person screenshot (toggleable) so Claude can see the actual surroundings.
-   - Scans your survival inventory for exact `{block_id: count}` plus easily craftable variants (planks, stairs, slabs, fences, doors, ladders, crafting tables, chests, furnaces).
+   - Direct API providers can receive a downscaled first-person screenshot (toggleable).
+   - Scans your inventory for exact `{block_id: count}`. Survival auto-build plans use supported blocks already owned.
 3. **Live streaming & hologram:**
-   - Streams a compact architectural JSON plan from Anthropic's Messages API (`stream: true`) with live progress in the top-left HUD.
+   - Requests a compact architectural JSON plan through the selected provider and shows progress in the top-left HUD.
    - Compiles architectural primitives (`box`, `walls`, `pillars`, `gable_roof` with two-tone trim and upside-down eave stairs, `lean_to_roof`, `cylinder`, `line`, `set`, and deterministic `mix(...)` block texturing) into world-anchored block states.
    - Renders a color-coded ghost-block hologram in survival:
      - **Cyan:** block is in your inventory
@@ -36,34 +36,75 @@ Check me out on X [@mylom01](https://x.com/mylom01).
 - **Minecraft:** `26.3`
 - **Mod Loader:** Fabric Loader `>=0.20.1` + Fabric API (`26.3`)
 - **Java:** `25+`
-- **API Key:** Bring your own Anthropic API key (`/sightbuild apikey <key>` or `ANTHROPIC_API_KEY`), or a Gemini API key from a paid-tier Google AI Studio project for Gemini models (`/sightbuild geminikey <key>` or `GEMINI_API_KEY`).
+- **AI access:** Use your own signed-in [Codex CLI](https://developers.openai.com/codex) or [Claude Code CLI](https://code.claude.com/docs/en/overview), or an Anthropic or Gemini API key.
 
 ---
 
 ## Installation
 
-1. Download `sightbuild-0.1.4.jar` from [Releases](../../releases) (or build from source below).
+1. Download the Minecraft 26.3 mod JAR from [Releases](../../releases) or build this version from source below.
 2. Drop the `.jar` into your Fabric 26.3 `mods/` folder.
-3. Launch Minecraft and run `/sightbuild apikey <your-anthropic-key>` (saved locally to `config/sightbuild.json`).
-   - Want to test the hologram offline without an API key first? Run `/sightbuild demo`.
+3. Launch Minecraft and select your subscription provider using the instructions below, or configure a direct API key.
+   - Run `/sightbuild demo` to test the hologram offline first.
 
 ---
+
+## Subscription sign-in
+
+Each player installs this client mod on their own computer and signs into their own subscription.
+Install the corresponding official CLI, then sign in using `codex login` or `claude auth login`.
+The mod uses the existing local CLI session for that player. It does not require the server to
+store anyone's subscription credentials.
+
+Use `/sightbuild provider chatgpt` for the ChatGPT account signed into Codex, or
+`/sightbuild provider claude` for the Claude account signed into Claude Code. Run
+`/sightbuild provider` to see which is active. Aim at a spot and run `/sightbuild <prompt>`.
+
+Use `/sightbuild model gpt-6.2-sol` with ChatGPT or `/sightbuild model haiku` with
+Claude Code. Each provider remembers its own model. Run `/sightbuild model` to see
+the current choice. The blueprint HUD and `/sightbuild status` show the generating
+model and provider-reported input and output tokens for the completed request.
+
+These modes use locally installed CLIs to send the prompt, terrain scan, and inventory
+counts to the selected provider. They use text context without screenshots and need no
+Sightbuild API key. If Codex isn't on the game process's PATH, set `codexExecutable` to its
+absolute path in `config/sightbuild.json` while the game is closed.
+
+## Survival auto-build
+
+When playing in Survival, AI requests are constrained to the exact quantities of supported
+building blocks in main inventory and hotbar, with no assumed crafting or gathering. Plans
+that exceed those supplies or require unsupported blocks are rejected. Only common full
+building blocks and their default states are supported for automatic placement.
+
+1. Aim at an empty building site and run `/sightbuild <prompt>`.
+2. Review the hologram, then run `/sightbuild build`.
+3. Keep the remaining blocks within normal placement reach and stand where their support faces
+   are visible. The client selects or swaps inventory stacks using regular Minecraft interactions.
+   The server controls placement and consumes the items.
+4. `/sightbuild stop` pauses construction. Run `/sightbuild build` to resume. Obstructed or
+   unaffordable plans and server-denied placements stop automatically.
+
+The client never breaks existing blocks during automatic construction. Use the mode only on a
+server where automated placement is allowed.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `/sightbuild <prompt>` | Scans sight, terrain, and inventory, then generates a blueprint with the current model |
-| `/sightbuild build` | **Creative mode only:** instantly places the active blueprint into the world |
-| `/sightbuild status` | Prints build progress and remaining materials vs. your inventory |
+| `/sightbuild build` | Automatically places reachable blocks from inventory in Survival; instantly builds in Creative |
+| `/sightbuild stop` | Pauses Survival auto-build |
+| `/sightbuild status` | Shows progress, remaining materials, and subscription model token usage |
 | `/sightbuild inspect` | Dry-run that prints the captured anchor, biome, and inventory blocks |
 | `/sightbuild demo` | Offline slope-adapted shelter using your current inventory (no API key needed) |
-| `/sightbuild clear` | Clears the active ghost-block hologram |
+| `/sightbuild clear` | Stops auto-build and clears the active hologram |
 | `/sightbuild apikey <key>` | Saves your Anthropic API key to `config/sightbuild.json` |
 | `/sightbuild geminikey <key>` | Saves your Gemini API key to `config/sightbuild.json` |
-| `/sightbuild model <name>` | Switches model by alias (`opus`, `fable`, `sonnet`, `gemini`) or full id (default `claude-opus-5-5`) |
+| `/sightbuild provider <chatgpt\|claude>` | Selects the signed-in local CLI provider |
+| `/sightbuild model <name>` | Chooses a model for the selected provider by alias or full ID |
 | `/sightbuild effort <level>` | Sets reasoning effort for every model: `low`, `medium`, `high` (default), `xhigh` or `max` (Gemini uses `xhigh` for `max`) |
-| `/sightbuild vision <on\|off>` | Toggles sending a first-person screenshot alongside terrain/inventory data |
+| `/sightbuild vision <on\|off>` | Toggles screenshots for direct API providers |
 | `/sightbuild maxblocks <n>` | Sets maximum block budget (16 to 4096, default 1024) |
 
 ---
@@ -107,6 +148,8 @@ gradle test build --no-daemon
 
 The built JAR is written to `build/libs/sightbuild-<version>.jar`.
 
+Run `gradle runClientGameTest` to check that a blueprint from one world cannot be used in another.
+
 ---
 
 ## Headless Voxel Simulator & Quality Eval Harness
@@ -114,7 +157,7 @@ The built JAR is written to `build/libs/sightbuild-<version>.jar`.
 The core planner (`BuildContext`, `BuildPlan`, `ClaudeBuildClient`, `GeminiBuildClient`) is 100% pure Java with zero Minecraft runtime dependency, so you can benchmark and hillclimb build quality offline without launching Minecraft:
 
 ```bash
-# Fast offline unit tests (36 tests, including scorer, primitive and provider tests)
+# Fast offline unit tests, including scorer, primitive and provider tests
 gradle test --no-daemon
 
 # Run live multi-scenario eval against your configured model

@@ -27,6 +27,12 @@ public record BuildContext(
 		return scanRadius * 2 + 1;
 	}
 
+	public BuildContext withOwnedBuildingBlocks(Map<String, Integer> ownedBlocks) {
+		return new BuildContext(anchorX, anchorY, anchorZ, playerRelX, playerRelY, playerRelZ,
+				facing, biome, dimension, scanRadius, relativeHeightmap, surfaceBlocks, waterDepth,
+				nearbyNotableBlocks, Map.copyOf(ownedBlocks), Map.of(), screenshotBase64Png);
+	}
+
 	public int surfaceOffsetAt(int relX, int relZ) {
 		int gx = relX + scanRadius;
 		int gz = relZ + scanRadius;

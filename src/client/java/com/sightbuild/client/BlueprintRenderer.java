@@ -13,14 +13,21 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public final class BlueprintRenderer {
 	private static final Identifier HUD_ID = Identifier.fromNamespaceAndPath(SightbuildClient.MOD_ID, "hud");
@@ -32,6 +39,8 @@ public final class BlueprintRenderer {
 		HudElementRegistry.addLast(HUD_ID, BlueprintRenderer::renderHud);
 	}
 
+	private record GhostBlock(BlockPos pos, boolean wrong, boolean hasBlock) {}
+
 	private static void onCollectSubmits(LevelRenderContext context) {
 		ActiveBlueprint blueprint = SightbuildClient.getActiveBlueprint();
 		if (blueprint == null) return;
@@ -41,7 +50,29 @@ public final class BlueprintRenderer {
 		LocalPlayer player = client.player;
 		if (level == null || player == null) return;
 
-		Map<String, Integer> inventory = ContextScanner.scanInventoryBlocks(player.getInventory());
+		Set<Block> ownedBlocks = new HashSet<>();
+		Inventory inv = player.getInventory();
+		for (int i = 0, size = inv.getContainerSize(); i < size; i++) {
+			ItemStack stack = inv.getItem(i);
+			if (!stack.isEmpty() && stack.getCount() > 0 && stack.getItem() instanceof BlockItem blockItem) {
+				ownedBlocks.add(blockItem.getBlock());
+			}
+		}
+
+		List<GhostBlock> ghosts = new ArrayList<>();
+		for (Map.Entry<BlockPos, BlockState> entry : blueprint.blocks.entrySet()) {
+			BlockPos pos = entry.getKey();
+			BlockState expected = entry.getValue();
+			BlockState actual = level.getBlockState(pos);
+			if (actual.getBlock() == expected.getBlock()) {
+				continue; // Already placed!
+			}
+			boolean wrong = !actual.isAir() && !actual.canBeReplaced();
+			boolean hasBlock = ownedBlocks.contains(expected.getBlock());
+			ghosts.add(new GhostBlock(pos, wrong, hasBlock));
+		}
+		if (ghosts.isEmpty()) return;
+
 		Vec3 cam = context.levelState().cameraRenderState.pos;
 		PoseStack poseStack = context.poseStack();
 
@@ -50,21 +81,12 @@ public final class BlueprintRenderer {
 
 		// Translucent tinted ghost boxes
 		context.submitNodeCollector().submitCustomGeometry(poseStack, RenderTypes.debugFilledBox(), (pose, consumer) -> {
-			for (Map.Entry<BlockPos, BlockState> entry : blueprint.blocks.entrySet()) {
-				BlockPos pos = entry.getKey();
-				BlockState expected = entry.getValue();
-				BlockState actual = level.getBlockState(pos);
-				if (actual.getBlock() == expected.getBlock()) {
-					continue; // Already placed!
-				}
-				boolean wrong = !actual.isAir() && !actual.canBeReplaced();
-				String blockId = BuiltInRegistries.BLOCK.getKey(expected.getBlock()).toString();
-				boolean hasBlock = inventory.getOrDefault(blockId, 0) > 0;
-
+			for (GhostBlock ghost : ghosts) {
+				BlockPos pos = ghost.pos();
 				float r, g, b, a;
-				if (wrong) {
+				if (ghost.wrong()) {
 					r = 1.0f; g = 0.25f; b = 0.25f; a = 0.32f;
-				} else if (hasBlock) {
+				} else if (ghost.hasBlock()) {
 					r = 0.18f; g = 0.85f; b = 1.0f; a = 0.24f;
 				} else {
 					r = 1.0f; g = 0.72f; b = 0.15f; a = 0.24f;
@@ -76,21 +98,12 @@ public final class BlueprintRenderer {
 
 		// Crisp wireframe outlines
 		context.submitNodeCollector().submitCustomGeometry(poseStack, RenderTypes.lines(), (pose, consumer) -> {
-			for (Map.Entry<BlockPos, BlockState> entry : blueprint.blocks.entrySet()) {
-				BlockPos pos = entry.getKey();
-				BlockState expected = entry.getValue();
-				BlockState actual = level.getBlockState(pos);
-				if (actual.getBlock() == expected.getBlock()) {
-					continue;
-				}
-				boolean wrong = !actual.isAir() && !actual.canBeReplaced();
-				String blockId = BuiltInRegistries.BLOCK.getKey(expected.getBlock()).toString();
-				boolean hasBlock = inventory.getOrDefault(blockId, 0) > 0;
-
+			for (GhostBlock ghost : ghosts) {
+				BlockPos pos = ghost.pos();
 				float r, g, b;
-				if (wrong) {
+				if (ghost.wrong()) {
 					r = 1.0f; g = 0.25f; b = 0.25f;
-				} else if (hasBlock) {
+				} else if (ghost.hasBlock()) {
 					r = 0.2f; g = 0.9f; b = 1.0f;
 				} else {
 					r = 1.0f; g = 0.75f; b = 0.15f;
@@ -117,34 +130,45 @@ public final class BlueprintRenderer {
 		ActiveBlueprint blueprint = SightbuildClient.getActiveBlueprint();
 		if (blueprint == null) return;
 
-		ActiveBlueprint.Progress progress = blueprint.computeProgress(client.level);
+		ActiveBlueprint.Progress progress = blueprint.computeSummary(client.level);
 		int pct = progress.total() == 0 ? 100 : (progress.placed() * 100) / progress.total();
 
 		String targetHint = findLookedAtHint(client, blueprint);
-		int labelW = blueprint.designedBy.isBlank() ? 0 : font.width(blueprint.designedBy) + 12;
-		int x = 10, y = 10, w = Math.max(240, font.width(blueprint.name) + labelW + 16);
-		int h = targetHint != null ? 50 : 38;
-
-		gui.fill(x, y, x + w, y + h, 0xB010141C);
-		gui.text(font, blueprint.name, x + 8, y + 6, 0xFFFFFFFF);
-		if (!blueprint.designedBy.isBlank()) {
-			// right-aligned model label so comparison clips say which model designed the build
-			gui.text(font, blueprint.designedBy, x + w - 8 - font.width(blueprint.designedBy), y + 6, 0xFF9FB3C8);
-		}
 		String stats = progress.placed() + " / " + progress.total() + " blocks (" + pct + "%)";
 		if (progress.wrong() > 0) {
 			stats += "  [" + progress.wrong() + " wrong]";
 		}
-		gui.text(font, stats, x + 8, y + 18, 0xFF66E0FF);
+		int contentWidth = Math.max(font.width(blueprint.name), font.width(stats));
+		contentWidth = Math.max(contentWidth, font.width(blueprint.designedBy));
+		contentWidth = Math.max(contentWidth, font.width(blueprint.usageText));
+		if (targetHint != null) contentWidth = Math.max(contentWidth, font.width(targetHint));
+		int x = 10, y = 10;
+		int w = Math.min(gui.guiWidth() - 20, Math.max(240, contentWidth + 16));
+		int textWidth = w - 16;
+		int extra = (blueprint.designedBy.isBlank() ? 0 : 12) + (blueprint.usageText.isBlank() ? 0 : 12);
+		int h = 38 + extra + (targetHint == null ? 0 : 12);
+
+		gui.fill(x, y, x + w, y + h, 0xB010141C);
+		gui.text(font, font.plainSubstrByWidth(blueprint.name, textWidth), x + 8, y + 6, 0xFFFFFFFF);
+		int lineY = y + 18;
+		if (!blueprint.designedBy.isBlank()) {
+			gui.text(font, font.plainSubstrByWidth(blueprint.designedBy, textWidth), x + 8, lineY, 0xFF9FB3C8);
+			lineY += 12;
+		}
+		if (!blueprint.usageText.isBlank()) {
+			gui.text(font, font.plainSubstrByWidth(blueprint.usageText, textWidth), x + 8, lineY, 0xFFE6EDF3);
+			lineY += 12;
+		}
+		gui.text(font, font.plainSubstrByWidth(stats, textWidth), x + 8, lineY, 0xFF66E0FF);
 
 		// Progress bar
-		int barX = x + 8, barY = y + 29, barW = w - 16, barH = 3;
+		int barX = x + 8, barY = y + 29 + extra, barW = textWidth, barH = 3;
 		gui.fill(barX, barY, barX + barW, barY + barH, 0x60FFFFFF);
 		int fillW = (barW * pct) / 100;
 		gui.fill(barX, barY, barX + fillW, barY + barH, 0xFF33D6FF);
 
 		if (targetHint != null) {
-			gui.text(font, targetHint, x + 8, y + 36, 0xFFFFD166);
+			gui.text(font, font.plainSubstrByWidth(targetHint, textWidth), x + 8, y + 36 + extra, 0xFFFFD166);
 		}
 	}
 

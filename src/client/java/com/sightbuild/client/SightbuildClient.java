@@ -10,9 +10,11 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockPos;
@@ -20,12 +22,18 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.GameType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.lang.ref.WeakReference;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 public class SightbuildClient implements ClientModInitializer {
 	public static final String MOD_ID = "sightbuild";
@@ -33,9 +41,25 @@ public class SightbuildClient implements ClientModInitializer {
 
 	private static Path configPath;
 	private static SightbuildConfig config;
-	private static volatile ActiveBlueprint activeBlueprint;
-	private static final AtomicBoolean generating = new AtomicBoolean(false);
-	private static volatile GenerationStatus generationStatus = GenerationStatus.idle();
+	private static volatile BoundBlueprint activeBlueprint;
+	private static final SurvivalBuilder survivalBuilder = new SurvivalBuilder();
+	private static volatile GenerationRequest generation;
+
+	private record BoundBlueprint(ClientLevel level, ActiveBlueprint plan) {}
+
+	private static final class GenerationRequest {
+		final WeakReference<ClientLevel> level;
+		volatile GenerationStatus status;
+
+		GenerationRequest(ClientLevel level, GenerationStatus status) {
+			this.level = new WeakReference<>(level);
+			this.status = status;
+		}
+
+		boolean belongsTo(Minecraft client) {
+			return client.level != null && client.player != null && client.level == level.get();
+		}
+	}
 
 	public record GenerationStatus(
 			boolean active,
@@ -51,15 +75,19 @@ public class SightbuildClient implements ClientModInitializer {
 	}
 
 	public static ActiveBlueprint getActiveBlueprint() {
-		return activeBlueprint;
+		BoundBlueprint bound = activeBlueprint;
+		return bound != null && bound.level() == Minecraft.getInstance().level ? bound.plan() : null;
 	}
 
 	public static boolean isGenerating() {
-		return generating.get();
+		GenerationRequest request = generation;
+		return request != null && request.belongsTo(Minecraft.getInstance());
 	}
 
 	public static GenerationStatus getGenerationStatus() {
-		return generationStatus;
+		GenerationRequest request = generation;
+		return request != null && request.belongsTo(Minecraft.getInstance())
+				? request.status : GenerationStatus.idle();
 	}
 
 	@Override
@@ -68,6 +96,16 @@ public class SightbuildClient implements ClientModInitializer {
 		config = SightbuildConfig.load(configPath);
 		BlueprintRenderer.register();
 		registerCommands();
+		ClientTickEvents.END_CLIENT_TICK.register(client -> {
+			BoundBlueprint bound = activeBlueprint;
+			if (bound != null && client.level != bound.level()) {
+				activeBlueprint = null;
+				survivalBuilder.stop();
+			}
+			GenerationRequest request = generation;
+			if (request != null && !request.belongsTo(client)) generation = null;
+			survivalBuilder.tick(client);
+		});
 		LOGGER.info("Sightbuild initialized (model={}, effort={}, vision={}).", config.model, config.effortLevel(), config.includeScreenshot);
 	}
 
@@ -75,6 +113,7 @@ public class SightbuildClient implements ClientModInitializer {
 		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
 			dispatcher.register(ClientCommands.literal("sightbuild")
 					.then(ClientCommands.literal("clear").executes(ctx -> {
+						survivalBuilder.stop();
 						activeBlueprint = null;
 						sendInfo(ctx.getSource(), "Cleared active Sightbuild blueprint.");
 						return 1;
@@ -92,7 +131,12 @@ public class SightbuildClient implements ClientModInitializer {
 						return 1;
 					}))
 					.then(ClientCommands.literal("build").executes(ctx -> {
-						instantBuildCreative(ctx.getSource());
+						buildActive(ctx.getSource());
+						return 1;
+					}))
+					.then(ClientCommands.literal("stop").executes(ctx -> {
+						survivalBuilder.stop();
+						sendInfo(ctx.getSource(), "Survival building stopped. Use /sightbuild build to resume.");
 						return 1;
 					}))
 					.then(ClientCommands.literal("apikey")
@@ -109,15 +153,30 @@ public class SightbuildClient implements ClientModInitializer {
 								sendInfo(ctx.getSource(), "Saved Gemini API key to config/sightbuild.json. Switch to it with /sightbuild model gemini.");
 								return 1;
 							})))
+					.then(ClientCommands.literal("provider")
+							.executes(ctx -> {
+								sendInfo(ctx.getSource(), "Current provider: " + providerLabel(config.model)
+										+ ". Switch with /sightbuild provider <chatgpt|claude>.");
+								return 1;
+							})
+							.then(ClientCommands.literal("chatgpt").executes(ctx -> {
+								setRoute(ctx.getSource(), BuildModels.CHATGPT_ID);
+								return 1;
+							}))
+							.then(ClientCommands.literal("claude").executes(ctx -> {
+								setRoute(ctx.getSource(), BuildModels.CLAUDE_CODE_ID);
+								return 1;
+							})))
 					.then(ClientCommands.literal("model")
 							.executes(ctx -> {
-								sendInfo(ctx.getSource(), "Using " + BuildModels.displayName(config.model) + " (" + config.model
-										+ "). Switch with /sightbuild model <" + String.join("|", BuildModels.ALIAS_ORDER) + "|model-id>.");
+								sendInfo(ctx.getSource(), "Selected model: " + selectedModelLabel()
+										+ ". Change with /sightbuild model <" + String.join("|", modelSuggestions()) + "|model-id>.");
 								return 1;
 							})
 							.then(ClientCommands.argument("model", StringArgumentType.greedyString())
 									.suggests((ctx, builder) -> {
-										BuildModels.ALIAS_ORDER.forEach(builder::suggest);
+										modelSuggestions().stream().filter(model -> model.startsWith(builder.getRemainingLowerCase()))
+												.forEach(builder::suggest);
 										return builder.buildFuture();
 									})
 									.executes(ctx -> {
@@ -170,55 +229,91 @@ public class SightbuildClient implements ClientModInitializer {
 	}
 
 	private static void generateFromSight(FabricClientCommandSource source, String prompt) {
-		if (!generating.compareAndSet(false, true)) {
+		if (isGenerating()) {
 			sendError(source, "Already generating a blueprint. Please wait...");
 			return;
 		}
-		String modelLabel = BuildModels.displayName(config.model);
-		if (config.resolveKeyForModel().isEmpty()) {
-			generating.set(false);
+		String modelLabel = selectedModelLabel();
+		String provider = config.needsApiKey() ? "" : BuildModels.displayName(config.model) + " / ";
+		if (config.needsApiKey() && config.resolveKeyForModel().isEmpty()) {
 			sendError(source, "No API key set for " + modelLabel + ". Run " + keyCommand(config.model) + " (or try /sightbuild demo).");
 			return;
 		}
 
 		Minecraft client = source.getClient();
+		boolean strictSurvival = client.gameMode != null && client.gameMode.getPlayerMode() == GameType.SURVIVAL;
+		Map<String, Integer> owned = strictSurvival ? SurvivalMaterials.inventory(client.player.getInventory()) : Map.of();
+		if (strictSurvival && owned.isEmpty()) {
+			sendError(source, "Bring supported building blocks such as planks, cobblestone or bricks first.");
+			return;
+		}
+		survivalBuilder.stop();
+		String modelPrompt = strictSurvival ? prompt + """
+
+				REQUIRED SURVIVAL AUTO-BUILD CONSTRAINTS:
+				Use exclusively the exact block IDs and quantities listed in PLAYER SURVIVAL INVENTORY.
+				Do not assume crafting, gathering, chests, or extra blocks. Make the requested structure
+				smaller if necessary. All final placed blocks must be within those counts, including every
+				detail and foundation. Use only default block states, with logs vertical (axis=y).
+				Do not use stairs, slabs, fences, doors, vegetation, gravity blocks, containers, or any
+				other block ID outside this inventory list. Omit air from the final plan.
+				Build on top of empty terrain cells, not by replacing terrain or existing blocks.
+				Make a small connected design with support from the ground and ordinary survival reach.
+				These constraints take precedence over decorative requirements and earlier suggestions.
+				""" : prompt;
+		boolean captureScreenshot = config.needsApiKey() && config.includeScreenshot;
 		long startedAt = System.currentTimeMillis();
-		generationStatus = new GenerationStatus(true, startedAt,
+		GenerationRequest request = new GenerationRequest(client.level, new GenerationStatus(true, startedAt,
 				"Scanning surroundings",
-				config.includeScreenshot ? "Terrain, inventory + view screenshot..." : "Terrain & inventory...",
-				0, 0);
+				captureScreenshot ? "Terrain, inventory + view screenshot..." : "Terrain & inventory...",
+				0, 0));
+		generation = request;
 		sendInfo(source, "Scanning terrain, sight, and inventory for " + modelLabel + ": \"" + prompt + "\"...");
 
-		ContextScanner.capture(client, config.scanRadius, config.includeScreenshot)
-				.thenCompose(buildCtx -> {
-					generationStatus = new GenerationStatus(true, startedAt,
+		ContextScanner.capture(client, config.scanRadius, captureScreenshot)
+				.thenCompose(captured -> {
+					if (generation != request || !request.belongsTo(client)) {
+						return CompletableFuture.<GenerationResult>failedFuture(new IllegalStateException("World changed."));
+					}
+					BuildContext buildCtx = strictSurvival ? captured.withOwnedBuildingBlocks(owned) : captured;
+					request.status = new GenerationStatus(true, startedAt,
 							"Contacting " + modelLabel, config.model, 0, 0);
-					return BuildModels.clientFor(config.model).generate(config, buildCtx, prompt, (stage, detail, chars, ops, name) -> {
-						generationStatus = new GenerationStatus(true, startedAt, stage, detail, chars, ops);
+					return BuildModels.clientFor(config.model).generate(config, buildCtx, modelPrompt, (stage, detail, chars, ops, name) -> {
+						request.status = new GenerationStatus(true, startedAt, stage, detail, chars, ops);
 					}).thenApply(plan -> new GenerationResult(buildCtx, plan));
 				})
 				.whenComplete((result, error) -> client.execute(() -> {
-					generating.set(false);
-					generationStatus = GenerationStatus.idle();
+					if (generation != request) return;
+					generation = null;
+					if (!request.belongsTo(client)) return;
 					if (error != null) {
-						Throwable cause = error.getCause() != null ? error.getCause() : error;
-						sendError(source, "Generation failed: " + cause.getMessage());
+						Throwable cause = error;
+						while (cause.getCause() != null && cause instanceof CompletionException) {
+							cause = cause.getCause();
+						}
 						LOGGER.error("Sightbuild generation failed", cause);
+						sendError(source, "Generation failed: " + cause.getMessage());
 						return;
 					}
-					applyPlan(source, result.context(), result.plan(), modelLabel);
+					var usage = result.plan().usage();
+					String label = usage == null ? modelLabel : provider + usage.model();
+					applyPlan(source, result.context(), result.plan(), label, strictSurvival);
 				}));
 	}
 
 	private static void loadDemoBlueprint(FabricClientCommandSource source) {
 		Minecraft client = source.getClient();
+		WeakReference<ClientLevel> originLevel = new WeakReference<>(client.level);
 		ContextScanner.capture(client, config.scanRadius, false).whenComplete((buildCtx, error) -> client.execute(() -> {
+			if (client.level == null || client.player == null || client.level != originLevel.get()) {
+				return;
+			}
 			if (error != null) {
 				sendError(source, "Failed to scan context: " + error.getMessage());
 				return;
 			}
 			BuildPlan demo = BuildPlan.createDemoHut(buildCtx);
-			applyPlan(source, buildCtx, demo, "");
+			applyPlan(source, buildCtx, demo, "", false);
 		}));
 	}
 
@@ -227,14 +322,31 @@ public class SightbuildClient implements ClientModInitializer {
 	 *
 	 * @param designedBy the model's display name, shown in chat and the hud so recordings label themselves; blank for the demo
 	 */
-	private static void applyPlan(FabricClientCommandSource source, BuildContext ctx, BuildPlan plan, String designedBy) {
+	private static void applyPlan(FabricClientCommandSource source, BuildContext ctx, BuildPlan plan, String designedBy,
+			boolean strictSurvival) {
 		BuildPlan.CompiledPlan compiled = plan.compile(config.maxBlocks, Math.max(10, config.scanRadius + 3));
 		BlockPos anchor = new BlockPos(ctx.anchorX(), ctx.anchorY(), ctx.anchorZ());
-		ActiveBlueprint bp = ActiveBlueprint.fromCompiled(compiled, anchor, source.getLevel(), designedBy);
-		activeBlueprint = bp;
+		ActiveBlueprint bp = ActiveBlueprint.fromCompiled(compiled, anchor, source.getLevel(), designedBy, plan.usage());
+		if (strictSurvival) {
+			var missing = SurvivalMaterials.missing(bp.requiredBaseBlocks, ctx.inventoryBlocks());
+			if (bp.blocks.isEmpty() || bp.blocks.size() != compiled.blocks().size() || !missing.isEmpty()
+					|| bp.blocks.values().stream().anyMatch(state -> !SurvivalMaterials.supported(state))) {
+				sendError(source, "The AI returned a plan that cannot be built from your inventory. "
+						+ (missing.isEmpty() ? "Try a simpler design." : "Missing: " + missing));
+				return;
+			}
+			String error = SurvivalBuilder.validate(source.getClient(), bp);
+			if (error != null) {
+				sendError(source, "The generated build cannot be started here: " + error);
+				return;
+			}
+		}
+		survivalBuilder.stop();
+		activeBlueprint = new BoundBlueprint(source.getLevel(), bp);
 
 		String byline = designedBy.isBlank() ? "Loaded blueprint: " : designedBy + " designed: ";
 		sendInfo(source, byline + bp.name + " (" + bp.blocks.size() + " blocks)");
+		if (!bp.usageText.isBlank()) sendInfo(source, bp.usageText);
 		if (!bp.summary.isBlank()) {
 			source.sendFeedback(Component.literal("  " + bp.summary).withStyle(ChatFormatting.GRAY));
 		}
@@ -254,11 +366,31 @@ public class SightbuildClient implements ClientModInitializer {
 		if (source.getPlayer().isCreative()) {
 			source.sendFeedback(Component.literal("  Creative mode: run /sightbuild build to place it instantly.")
 					.withStyle(ChatFormatting.LIGHT_PURPLE));
+		} else if (strictSurvival) {
+			sendInfo(source, "Survival: use /sightbuild build to place blocks from your inventory.");
 		}
 	}
 
+	private static void buildActive(FabricClientCommandSource source) {
+		Minecraft client = source.getClient();
+		ActiveBlueprint bp = getActiveBlueprint();
+		if (bp == null) {
+			sendError(source, "No active blueprint. Generate one first.");
+			return;
+		}
+		if (source.getPlayer().isCreative()) {
+			instantBuildCreative(source);
+		} else {
+			sendInfo(source, survivalBuilder.start(client, bp));
+		}
+	}
+
+	public static void placementAcknowledged(ClientLevel world, int sequence) {
+		survivalBuilder.acknowledged(Minecraft.getInstance(), world, sequence);
+	}
+
 	private static void instantBuildCreative(FabricClientCommandSource source) {
-		ActiveBlueprint bp = activeBlueprint;
+		ActiveBlueprint bp = getActiveBlueprint();
 		if (bp == null) {
 			sendError(source, "No active blueprint. Run /sightbuild <prompt> or /sightbuild demo first.");
 			return;
@@ -271,6 +403,7 @@ public class SightbuildClient implements ClientModInitializer {
 		Minecraft client = source.getClient();
 		IntegratedServer server = client.getSingleplayerServer();
 		if (server != null) {
+			WeakReference<ClientLevel> originLevel = new WeakReference<>(client.level);
 			var dimension = source.getLevel().dimension();
 			Map<BlockPos, BlockState> snapshot = Map.copyOf(bp.blocks);
 			String name = bp.name;
@@ -287,7 +420,11 @@ public class SightbuildClient implements ClientModInitializer {
 					}
 				}
 				int finalPlaced = placed;
-				client.execute(() -> sendInfo(source, "Instantly built " + finalPlaced + " blocks for \"" + name + "\"!"));
+				client.execute(() -> {
+					if (client.level != null && client.player != null && client.level == originLevel.get()) {
+						sendInfo(source, "Instantly built " + finalPlaced + " blocks for \"" + name + "\"!");
+					}
+				});
 			});
 			return;
 		}
@@ -309,7 +446,11 @@ public class SightbuildClient implements ClientModInitializer {
 
 	private static void inspectContext(FabricClientCommandSource source) {
 		Minecraft client = source.getClient();
+		WeakReference<ClientLevel> originLevel = new WeakReference<>(client.level);
 		ContextScanner.capture(client, config.scanRadius, false).whenComplete((ctx, error) -> client.execute(() -> {
+			if (client.level == null || client.player == null || client.level != originLevel.get()) {
+				return;
+			}
 			if (error != null) {
 				sendError(source, "Inspect failed: " + error.getMessage());
 				return;
@@ -327,6 +468,50 @@ public class SightbuildClient implements ClientModInitializer {
 	}
 
 	private static void setModel(FabricClientCommandSource source, String input) {
+		String model = input.strip().toLowerCase(Locale.ROOT);
+		if (config.needsApiKey() || Set.of("chatgpt", "claude-code", "gemini", "neon").contains(model)) {
+			setRoute(source, input);
+			return;
+		}
+		if (isGenerating()) {
+			sendError(source, "Wait for the current blueprint before switching models.");
+			return;
+		}
+		if (!SightbuildConfig.isModelId(model)) {
+			sendError(source, "Enter a model alias or model ID.");
+			return;
+		}
+		if (BuildModels.providerOf(config.model) == BuildModels.Provider.CHATGPT) {
+			config.chatGptModel = switch (model) {
+				case "astra", "default" -> "gpt-6.3-astra";
+				case "sol" -> "gpt-6.2-sol";
+				default -> model;
+			};
+		} else {
+			config.claudeCodeModel = "default".equals(model) ? "sonnet" : model;
+		}
+		config.save(configPath);
+		sendInfo(source, "Selected model: " + selectedModelLabel() + ".");
+	}
+
+	private static List<String> modelSuggestions() {
+		return switch (BuildModels.providerOf(config.model)) {
+			case CHATGPT -> List.of("gpt-6.3-astra", "gpt-6.2-sol", "default");
+			case CLAUDE_CODE -> List.of("sonnet", "opus", "haiku", "default");
+			case ANTHROPIC, GEMINI -> BuildModels.ALIAS_ORDER;
+		};
+	}
+
+	private static String selectedModelLabel() {
+		String provider = BuildModels.displayName(config.model);
+		return config.needsApiKey() ? provider : provider + " / " + config.selectedModel();
+	}
+
+	private static void setRoute(FabricClientCommandSource source, String input) {
+		if (isGenerating()) {
+			sendError(source, "Wait for the current blueprint before switching providers or models.");
+			return;
+		}
 		String model = BuildModels.resolve(input);
 		if (model.isEmpty()) {
 			sendError(source, "Give a model to switch to, for example /sightbuild model fable.");
@@ -334,8 +519,18 @@ public class SightbuildClient implements ClientModInitializer {
 		}
 		config.model = model;
 		config.save(configPath);
-		String note = config.resolveKeyForModel().isEmpty() ? " Add a key with " + keyCommand(model) + " before building." : "";
-		sendInfo(source, "Model set to " + BuildModels.displayName(model) + " (" + model + ")." + note);
+		String note = config.needsApiKey() && config.resolveKeyForModel().isEmpty()
+				? " Add a key with " + keyCommand(model) + " before building." : "";
+		sendInfo(source, "Selected model: " + selectedModelLabel() + "." + note);
+	}
+
+	private static String providerLabel(String model) {
+		return switch (BuildModels.providerOf(model)) {
+			case CHATGPT -> "ChatGPT";
+			case CLAUDE_CODE -> "Claude Code";
+			case ANTHROPIC -> "Anthropic API";
+			case GEMINI -> "Gemini API";
+		};
 	}
 
 	/** the command that stores the api key the given model needs. */
@@ -359,8 +554,8 @@ public class SightbuildClient implements ClientModInitializer {
 
 	private static void showStatus(FabricClientCommandSource source) {
 		String effort = config.effortLevel().isEmpty() ? "model default" : config.effortLevel();
-		sendInfo(source, "Model: " + BuildModels.displayName(config.model) + " (" + config.model + "), effort " + effort + ".");
-		ActiveBlueprint bp = activeBlueprint;
+		sendInfo(source, "Selected model: " + selectedModelLabel() + ", effort " + effort + ".");
+		ActiveBlueprint bp = getActiveBlueprint();
 		if (bp == null) {
 			sendInfo(source, "No active blueprint. Run /sightbuild <prompt> or /sightbuild demo.");
 			return;
@@ -368,6 +563,8 @@ public class SightbuildClient implements ClientModInitializer {
 		ActiveBlueprint.Progress p = bp.computeProgress(source.getLevel());
 		sendInfo(source, bp.name + ": " + p.placed() + "/" + p.total() + " placed, "
 				+ p.remaining() + " remaining" + (p.wrong() > 0 ? " (" + p.wrong() + " wrong)" : ""));
+		if (!bp.usageText.isBlank()) sendInfo(source, bp.designedBy + " used " + bp.usageText + ".");
+		if (survivalBuilder.active()) sendInfo(source, "Survival auto-build is active. Move to reach the remaining blocks.");
 		Map<String, Integer> inv = ContextScanner.scanInventoryBlocks(source.getPlayer().getInventory());
 		p.remainingByBlock().entrySet().stream().limit(8).forEach(e -> {
 			int have = inv.getOrDefault(e.getKey(), 0);
